@@ -531,10 +531,23 @@ fn load_modules(cfg: &DeviceConfig, names: &[String]) -> Result<Vec<PathBuf>> {
 /// among the phone's partitions: where what the partitions say could not
 /// be made out, the phone's devices are up before that is said.
 #[cfg(target_os = "android")]
-fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Found>) -> Result<()> {
+fn bring_up(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>, found: Result<keys::Found>) -> Result<()> {
     let nodes = skyward_sys::ueventd::apply()?;
     skyward_sys::kmsg(&format!("{nodes} device nodes given the owner their phone describes"))?;
-    let props = skyward_info::installed_props(slot)?;
+    // The phone's own table says where its partitions go, and they are
+    // mounted before the installed system's properties are read: a phone
+    // whose partitions are mapped out of super has them there, and a phone
+    // that is not A/B has nothing else to read them from.
+    let mut mounted: Vec<(String, PathBuf)> = Vec::new();
+    for name in &cfg.partitions.mounted {
+        let at = skyward_block::fstab::mount(name)?;
+        skyward_sys::kmsg(&format!("{name} is mounted on {}", at.display()))?;
+        mounted.push((name.clone(), at));
+    }
+    let props = match slot {
+        Some(slot) => skyward_info::installed_props(slot)?,
+        None => skyward_info::installed_props_at(&mounted)?,
+    };
     adopt_installed_version(&props)?;
     // Without logd the phone's own programs still run, and only what they
     // log is lost, so why it did not start goes to the kernel log.
@@ -550,10 +563,6 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     std::fs::write(FIRMWARE_FALLBACK, "1").with_context(|| format!("write 1 to {FIRMWARE_FALLBACK}"))?;
     if let Some(firmware) = &cfg.firmware {
         mount_firmware(&firmware.partition)?;
-    }
-    for name in &cfg.partitions.mounted {
-        let at = skyward_block::fstab::mount(name)?;
-        skyward_sys::kmsg(&format!("{name} is mounted on {}", at.display()))?;
     }
     for path in load_modules(cfg, &cfg.modules.load)? {
         skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
@@ -751,7 +760,14 @@ const BUILD_VERSION: [&str; 3] = ["ro.build.version.release", "ro.build.version.
 #[cfg(target_os = "android")]
 fn adopt_installed_version(props: &std::collections::HashMap<String, String>) -> Result<()> {
     for name in BUILD_VERSION {
-        let value = props.get(name).with_context(|| format!("the installed system says no {name}"))?;
+        // A phone whose partitions are not mapped out of super, or whose
+        // system partition is not mounted, says none of these: the recovery
+        // still has to come up, so a value the installed system does not
+        // give is told of and passed over.
+        let Some(value) = props.get(name) else {
+            skyward_sys::kmsg(&format!("the installed system says no {name}"))?;
+            continue;
+        };
         if skyward_sys::prop(name).as_ref() != Some(value) {
             skyward_sys::set_prop(name, value)?;
         }
@@ -844,7 +860,7 @@ fn recovery() -> Result<()> {
             // shared blocks, which writes to the slot's own.
             let mut programs = cfg.services.clone();
             if !matches!(request.work, bcb::Work::Fastboot | bcb::Work::WipeAb { .. } | bcb::Work::UnshareBlocks) {
-                programs.extend(prepare(&cfg, booted_slot()?)?);
+                programs.extend(prepare(&cfg, skyward_vab::current_slot()?)?);
             }
             let root = Path::new("/");
             ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), request, Screen::Home, None)
@@ -865,30 +881,43 @@ fn recovery() -> Result<()> {
 /// stay usable when super cannot be mounted, as after it is wiped, so the
 /// reason goes to the kernel log instead.
 #[cfg(target_os = "android")]
-fn prepare(cfg: &DeviceConfig, slot: skyward_vab::Slot) -> Result<Vec<skyward_config::Service>> {
-    match skyward_vab::mount_partitions(slot) {
-        Ok(mounts) => {
-            for d in &mounts.damaged {
-                skyward_sys::kmsg(&format!("super: {d}"))?;
+fn prepare(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>) -> Result<Vec<skyward_config::Service>> {
+    // A phone that is not A/B has no super to map: its partitions are the
+    // phone's own, mounted where its table puts them, and it is brought up
+    // all the same. A phone whose super cannot be mounted, as after it is
+    // wiped, is told why and brought up no further, as before.
+    let (mounted, found) = match slot {
+        Some(slot) => match skyward_vab::mount_partitions(slot) {
+            Ok(mounts) => {
+                for d in &mounts.damaged {
+                    skyward_sys::kmsg(&format!("super: {d}"))?;
+                }
+                for m in &mounts.partitions {
+                    skyward_sys::kmsg(&format!("mounted {} on {} ({})", m.partition, m.mount_point.display(), m.filesystem))?;
+                }
+                let found = secure::libraries().and_then(|libraries| keys::found(slot, libraries.as_deref()));
+                (true, found)
             }
-            for m in &mounts.partitions {
-                skyward_sys::kmsg(&format!("mounted {} on {} ({})", m.partition, m.mount_point.display(), m.filesystem))?;
+            Err(e) => {
+                skyward_sys::kmsg(&format!("partitions not mounted: {e:#}"))?;
+                (false, Err(e))
             }
-            let found = secure::libraries().and_then(|libraries| keys::found(slot, libraries.as_deref()));
-            let steps = found.as_ref().ok().and_then(|found| found.steps.as_deref().ok());
-            let programs = steps.map(keys::programs).unwrap_or_default();
-            // Without them the screen still shows and the keys still work,
-            // so this reason goes to the kernel log as well.
-            if let Err(e) = bring_up(cfg, slot, found) {
-                skyward_sys::kmsg(&format!("devices not brought up: {e:#}"))?;
-            }
-            Ok(programs)
+        },
+        None => {
+            skyward_sys::kmsg("not an A/B phone: its own partitions are used as its table has them")?;
+            (true, Err(anyhow!("the phone has no slot, and how its keys are used is read from the slot's partitions")))
         }
-        Err(e) => {
-            skyward_sys::kmsg(&format!("partitions not mounted: {e:#}"))?;
-            Ok(Vec::new())
-        }
+    };
+    let steps = found.as_ref().ok().and_then(|found| found.steps.as_deref().ok());
+    let programs = steps.map(keys::programs).unwrap_or_default();
+    // Without them the screen still shows and the keys still work, so this
+    // reason goes to the kernel log as well.
+    if mounted
+        && let Err(e) = bring_up(cfg, slot, found)
+    {
+        skyward_sys::kmsg(&format!("devices not brought up: {e:#}"))?;
     }
+    Ok(programs)
 }
 
 fn info(config: &str) -> Result<()> {
