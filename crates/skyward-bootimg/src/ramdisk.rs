@@ -463,6 +463,7 @@ mod tests {
                 mine("system/bin/init", S_IFREG | 0o750, b"new program"),
                 mine("system/bin/pipe", S_IFIFO | 0o600, b""),
             ],
+            ..Default::default()
         };
         rd.unpack(root).unwrap();
         let meta = |name: &str| fs::symlink_metadata(root.join(name)).unwrap();
