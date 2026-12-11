@@ -4,8 +4,15 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-/// Where the phone's own partitions keep the table.
-pub const FILES: [&str; 2] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom"];
+/// The folders a phone keeps its own tables in: the vendor partition, which
+/// its init mounts before any of the recovery's programs run, and odm where
+/// it has one of its own.
+pub const FOLDERS: [&str; 2] = ["/vendor/etc", "/odm/etc"];
+
+/// The parameter of the kernel command line the phone's own init reads
+/// `ro.hardware` off, which names the table it is built for: `fstab.mt6785`
+/// on a MediaTek phone as `fstab.qcom` on a Qualcomm one.
+const HARDWARE: &str = "androidboot.hardware=";
 
 /// One filesystem the phone knows about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,16 +58,46 @@ pub fn entries(text: &str) -> Vec<Entry> {
     out
 }
 
-/// Every entry of the phone's own table, read from wherever the table is.
+/// The hardware the recovery was booted for, as the phone's init reads it
+/// off the kernel command line before it looks for the table of that name.
+pub fn hardware() -> Option<String> {
+    let cmdline = std::fs::read_to_string("/proc/cmdline").ok()?;
+    cmdline.split_whitespace().find_map(|word| word.strip_prefix(HARDWARE)).map(str::to_string)
+}
+
+/// The tables under a folder, the one named for `hardware` first and the
+/// rest after it, so that a phone's own table is read before the others it
+/// may keep beside it.
+pub fn tables(folder: &Path, hardware: Option<&str>) -> Vec<PathBuf> {
+    let Ok(dir) = std::fs::read_dir(folder) else { return Vec::new() };
+    let mut names: Vec<String> = dir
+        .filter_map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()))
+        .filter(|name| name.starts_with("fstab"))
+        .collect();
+    by_hardware(&mut names, hardware);
+    names.into_iter().map(|name| folder.join(name)).collect()
+}
+
+/// The tables' names, the one of `hardware` first, the rest in order.
+fn by_hardware(names: &mut [String], hardware: Option<&str>) {
+    let own = hardware.map(|hardware| format!("fstab.{hardware}"));
+    names.sort();
+    names.sort_by_key(|name| own.as_deref() != Some(name.as_str()));
+}
+
+/// Every entry of the phone's own tables, read from wherever they are.
 fn table() -> Result<Vec<Entry>> {
+    let hardware = hardware();
     let mut out = Vec::new();
-    for file in FILES {
-        let text = match std::fs::read_to_string(file) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e).with_context(|| format!("read {file}")),
-        };
-        out.extend(entries(&text));
+    for folder in FOLDERS {
+        for file in tables(Path::new(folder), hardware.as_deref()) {
+            let text = match std::fs::read_to_string(&file) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).with_context(|| format!("read {}", file.display())),
+            };
+            out.extend(entries(&text));
+        }
     }
     Ok(out)
 }
@@ -165,5 +202,18 @@ mod tests {
     fn comments_and_short_lines_are_passed_over() {
         assert!(entries("# nothing\n\n/dev/x /y f2fs rw\n").is_empty());
         assert_eq!(entries(TABLE).len(), 3);
+    }
+
+    #[test]
+    fn the_table_named_for_the_hardware_is_read_first() {
+        let mut names = vec!["fstab.emmc".to_string(), "fstab.mt6785".to_string(), "fstab.enableswap".to_string()];
+        by_hardware(&mut names, Some("mt6785"));
+        assert_eq!(names, ["fstab.mt6785", "fstab.emmc", "fstab.enableswap"], "the phone's own table first, the rest sorted");
+        let mut names = vec!["fstab.emmc".to_string(), "fstab.mt6785".to_string()];
+        by_hardware(&mut names, Some("qcom"));
+        assert_eq!(names, ["fstab.emmc", "fstab.mt6785"], "a phone whose table is not there reads them all, in order");
+        let mut names = vec!["fstab.mt6785".to_string()];
+        by_hardware(&mut names, None);
+        assert_eq!(names, ["fstab.mt6785"]);
     }
 }
