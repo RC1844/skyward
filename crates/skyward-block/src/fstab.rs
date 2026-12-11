@@ -142,7 +142,13 @@ pub fn device(entry: &Entry) -> Result<String> {
 /// of the recovery service mounted does, is taken as it is.
 pub fn mount(name: &str) -> Result<PathBuf> {
     let entry = partition(name)?.with_context(|| format!("the phone's own table does not mount {name}"))?;
-    let at = PathBuf::from(&entry.mount_point);
+    // The installed system's partition is mounted beside the recovery
+    // rather than over it: /system holds the recovery itself, which runs
+    // from the ramdisk the kernel unpacked.
+    let at = match name {
+        "system" => PathBuf::from("/mnt/system"),
+        _ => PathBuf::from(&entry.mount_point),
+    };
     if crate::mount::is_mount_point(&at)? {
         return Ok(at);
     }
