@@ -184,6 +184,16 @@ skyward-pack recovery --stock <stock> \
   -> 镜像 SHA-256 90b0c1d74c74bebb399b53d0eaf97dfc6358350e67dc867be0f1518a970af49b
   -> ramdisk 内：system/bin/recovery 10,552,904；skyward/system-init 1,098,840；
      skyward/device.toml 6,149；MiSansVF.ttf 20,093,424；skyward-mtp.rc
+
+# 3) 静态复核（不刷机时能做到的最强验证）
+  -> ramdisk：原厂 898 条一条不少；只有 `prop.default` 与 `system/bin/recovery` 变了；
+     新增 13 条（5 个命令软链、system-init、device.toml、三份字体相关、mtp.rc、task_profiles.json）
+  -> 镜像里的 `skyward/device.toml` 与仓内 `devices/begonia.toml` 逐字节相同
+  -> 镜像里的 `system/bin/recovery` 与 `target/aarch64-linux-android/release/skyward` 逐字节相同；
+     `skyward/system-init` 同理
+  -> AVB：vbmeta 算法 NONE、rollback 0；HASH 描述符 name=recovery、算法 sha256、覆盖 50,728,960 字节；
+     按描述符重算 sha256(salt+image) 与其中的摘要一致（bootloader 就是这样核的）
+  -> zip：`target/skyward-c9a95a9-begonia-V12.5.6.0.RGGCNXM.zip`（50,321,590 B）
 ```
 
 ## 5. 真机验证记录
