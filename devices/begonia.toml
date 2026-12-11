@@ -40,14 +40,15 @@ sources = ["vendor"]
 load = []
 
 [partitions]
+# The phone has no super: its partitions are its own, and the table it mounts
+# them by is /vendor/etc/fstab.mt6785. The system partition is mounted beside
+# the recovery, at /mnt/system, because /system holds the recovery itself; its
+# build.prop is where the recovery reads which build the installed system is.
 # The vendor partition holds the programs that use the phone's keys and the
-# libraries the trusted applications' runtime loads; the phone's own init
-# mounts it in its first stage, and a recovery that never mounts it starts
-# none of them. The persist partition holds what the secure world keeps of
-# itself, at the mount point the phone's own table gives it. Both are
-# mounted where and as that table says, read from
-# /vendor/etc/fstab.mt6785.
-mounted = ["vendor", "persist"]
+# libraries the trusted applications' runtime loads, and the persist partition
+# holds what the secure world keeps of itself, at the mount point the table
+# gives it.
+mounted = ["system", "vendor", "persist"]
 
 # The update server the stock updater of the Chinese system asks.
 [update]
