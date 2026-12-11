@@ -13,7 +13,7 @@ const FRAMEBUFFER: &str = "/dev/graphics/fb0";
 
 /// The panel, whichever of the two backends presents it.
 pub enum Display {
-    Kms(kms::KmsSurface),
+    Kms(Box<kms::KmsSurface>),
     Fb(fb::FbSurface),
 }
 
@@ -23,7 +23,7 @@ impl Display {
     /// what went wrong on both.
     pub fn open() -> Result<Display> {
         match kms::KmsSurface::open(CARD) {
-            Ok(kms) => Ok(Display::Kms(kms)),
+            Ok(kms) => Ok(Display::Kms(Box::new(kms))),
             Err(kms) => match fb::FbSurface::open(FRAMEBUFFER) {
                 Ok(framebuffer) => Ok(Display::Fb(framebuffer)),
                 Err(framebuffer) => Err(anyhow!(
@@ -241,7 +241,7 @@ pub mod fb {
             ensure!(len >= stride * var.yres as usize, "{path} maps {len} bytes for {} rows", var.yres);
             let map = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0) };
             ensure!(map != libc::MAP_FAILED, "map {path}: {}", std::io::Error::last_os_error());
-            let frames = (var.yres_virtual / var.yres).max(1).min(2);
+            let frames = (var.yres_virtual / var.yres).clamp(1, 2);
             // A pixel written red first of all is the canvas already; one
             // written blue first of all is the canvas with the two swapped.
             let swap = var.red.offset > var.blue.offset;
@@ -345,7 +345,7 @@ pub mod fb {
                 let at = (top + y) * self.stride;
                 let row = unsafe { std::slice::from_raw_parts_mut(self.map.add(at), width) };
                 if self.swap {
-                    for (dst, src) in row.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                    for (dst, src) in row.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
                         dst[0] = src[2];
                         dst[1] = src[1];
                         dst[2] = src[0];

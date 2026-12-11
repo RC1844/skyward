@@ -78,22 +78,26 @@ impl Port {
 
     /// Wait for a command, or for the phone to have something to ask.
     pub fn command(&mut self, watch: Option<RawFd>) -> Result<Next, Halt> {
-        loop {
-            if !self.ready(watch)? {
-                return Ok(Next::Woken);
-            }
-            match self.container(COMMAND_MAX) {
-                Ok(Some(bytes)) => {
-                    if bytes.len() < dataset::HEADER {
-                        return Err(Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, format!("{} bytes came where a command starts", bytes.len()))));
-                    }
-                    return Ok(Next::Command(bytes));
+        if !self.ready(watch)? {
+            return Ok(Next::Woken);
+        }
+        match self.container(COMMAND_MAX) {
+            Ok(Some(bytes)) => {
+                if bytes.len() < dataset::HEADER {
+                    return Err(Halt::Aborted(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{} bytes came where a command starts", bytes.len()),
+                    )));
                 }
-                Ok(None) => return Ok(Next::Woken),
-                Err(halt) => return Err(halt),
+                Ok(Next::Command(bytes))
             }
+            // A read the phone interrupted took nothing: it is asked again
+            // once the phone has been attended to.
+            Ok(None) => Ok(Next::Woken),
+            Err(halt) => Err(halt),
         }
     }
+
 
     /// Whether the node has something to read, waiting on it and on the
     /// phone's wake pipe; `false` for the phone, which is to be attended to.
@@ -211,7 +215,7 @@ impl Port {
             });
         }
         // What the kernel wrote is what the file holds now.
-        file.metadata().map(|m| m.len()).map_err(|e| Halt::Failed(e.into()))
+        file.metadata().map(|m| m.len()).map_err(Halt::Failed)
     }
 
     pub fn send_data(&mut self, code: u16, transaction: u32, payload: &[u8], _stop: &mut dyn FnMut() -> bool) -> Result<(), Halt> {

@@ -728,14 +728,13 @@ mod tests {
         assert!(with(&format!("{led}\n{strength}")).is_ok(), "a pulsing motor");
         assert!(with(&format!("{resonance}\n{led}\n{strength}")).is_ok(), "a driver that says both");
         assert!(with(&format!("sysfs = \"sys/class/leds/vibrator\"\n{strength}")).is_err(), "a directory named from nowhere");
-        assert!(with(&format!("{strength}")).is_err(), "a motor that is neither");
+        assert!(with(strength).is_err(), "a motor that is neither");
         for (lightest, strongest) in [(0.0, 0.5), (0.5, 0.5), (0.5, 0.25), (0.25, 1.5)] {
-            let s = format!("{led}\nstrength = {{ lightest = {lightest:?}, strongest = {strongest:?} }}");
-            assert!(with(&s).is_err(), "{lightest} to {strongest} is refused");
-        }
-        for (lightest, strongest) in [(0.0, 0.5), (0.5, 0.5), (0.5, 0.25), (0.25, 1.5)] {
-            let s = format!("{resonance}\nstrength = {{ lightest = {lightest:?}, strongest = {strongest:?} }}");
-            assert!(with(&s).is_err(), "{lightest} to {strongest} is refused");
+            let strength = format!("strength = {{ lightest = {lightest:?}, strongest = {strongest:?} }}");
+            for motor in [led, resonance] {
+                let s = format!("{motor}\n{strength}");
+                assert!(with(&s).is_err(), "{lightest} to {strongest} is refused");
+            }
         }
     }
 

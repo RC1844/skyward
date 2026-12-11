@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_new_ramdisk_moves_the_device_tree_it_goes_before() {
-        let stock = legacy_image(&vec![b'K'; 3000], &vec![b'R'; 100], &vec![b'T'; 100], &vec![b'D'; 700]);
+        let stock = legacy_image(&[b'K'; 3000], &[b'R'; 100], &[b'T'; 100], &[b'D'; 700]);
         let mut image = BootImage::parse(&stock).unwrap();
         let before = image.image_size();
         image.ramdisk = vec![b'n'; 4096];
@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn a_truncated_image_is_refused() {
-        let stock = legacy_image(&vec![b'K'; 3000], &vec![b'R'; 5000], &vec![b'T'; 100], &vec![b'D'; 700]);
+        let stock = legacy_image(&[b'K'; 3000], &[b'R'; 5000], &[b'T'; 100], &[b'D'; 700]);
         let short = &stock[..8192];
         assert!(BootImage::parse(short).is_err());
     }

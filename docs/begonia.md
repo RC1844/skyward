@@ -178,10 +178,10 @@ skyward-pack recovery --stock <stock> \
   --mono-license resources\fonts\KirkMono-OFL.txt \
   --out target\begonia\skyward-begonia.img
   -> 67,108,864 B（正好一个分区）
-  -> page 2048；kernel 14,402,320；gzip ramdisk 36,066,388（解开 62,551,356）
+  -> page 2048；kernel 14,402,320；gzip ramdisk 36,066,216（解开 62,551,484）
   -> dtbo 88,269 @50,472,960；dtb 165,266；摘要校验通过
   -> AVBf footer，vbmeta @50,728,960（未签名，rollback 0，继承原厂）
-  -> 镜像 SHA-256 8e182c4297ccab6cda4b58becc8b297774de9eae4de105a1fcca498f3634bf2d
+  -> 镜像 SHA-256 90b0c1d74c74bebb399b53d0eaf97dfc6358350e67dc867be0f1518a970af49b
   -> ramdisk 内：system/bin/recovery 10,552,904；skyward/system-init 1,098,840；
      skyward/device.toml 6,149；MiSansVF.ttf 20,093,424；skyward-mtp.rc
 ```
