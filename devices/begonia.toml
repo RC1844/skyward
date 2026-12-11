@@ -1,0 +1,148 @@
+[device]
+codename = "begonia"
+brand = "Redmi"
+model = "Redmi Note 8 Pro"
+# One copy of every partition and no boot control HAL: the phone is not an
+# A/B phone, and the slot pages have nothing to act on.
+ab = false
+soc = { hans = "联发科 Helio G90T", hant = "聯發科 Helio G90T", en = "MediaTek Helio G90T" }
+# MIUI writes its own version here, V12.5.6.0.RGGCNXM on the build this
+# configuration was written on.
+os_version_prop = "ro.build.version.incremental"
+
+[display]
+# The panel's own mode, 1080 by 2340, at the density the installed system
+# reports as ro.sf.lcd_density.
+width = 1080
+height = 2340
+density = 440
+diagonal = 6.53
+
+[haptics]
+# The motor is the MT6360's LRA, and the kernel makes a vibrator of it: the
+# brightness of this directory is the strength it is driven at, `activate`
+# starts it, and its `duration`, written only, is how long one pulse is. It
+# makes no force-feedback device, which is why no resonance file is named:
+# nothing reads the motor's frequency because nothing plays samples.
+# The strengths are the shares the slider spans, not yet measured on this
+# motor.
+sysfs = "/sys/class/leds/vibrator"
+strength = { lightest = 0.35, strongest = 1.0 }
+
+[modules]
+# The kernel is 4.14 and not a GKI one: the phone keeps its modules on the
+# vendor partition alone, with no vendor_boot, vendor_dlkm or system_dlkm.
+sources = ["vendor"]
+# The touchscreen is MediaTek's own driver, built into the kernel: it makes
+# /sys/class/input/event2, NVTCapacitiveTouchScreen, before any module of
+# the vendor partition is loaded, and reads the panel directly. The phone
+# runs no touch processing beside it, so no service is named here either.
+load = []
+
+[partitions]
+# The vendor partition holds the programs that use the phone's keys and the
+# libraries the trusted applications' runtime loads; the phone's own init
+# mounts it in its first stage, and a recovery that never mounts it starts
+# none of them. The persist partition holds what the secure world keeps of
+# itself, at the mount point the phone's own table gives it. Both are
+# mounted where and as that table says, read from
+# /vendor/etc/fstab.mt6785.
+mounted = ["vendor", "persist"]
+
+# The update server the stock updater of the Chinese system asks.
+[update]
+server = "https://update.miui.com/updates/miotaV3.php"
+
+# The partitions a backup of the baseband and EFS takes, by the names the
+# phone's own partition table gives them. The identity ones carry the IMEI,
+# the baseband's calibration, the sensors' and the secure world's own
+# settings; losing any of them takes the phone's identity with no way back.
+# The firmware ones are what a restore writes to bring a phone back after a
+# bad flash. What is left out on purpose is the preloader, which the phone
+# keeps in a copy for each kind of storage it may be built on
+# (preloader_emmc_a, preloader_ufs_b, …) and writing one onto a phone built
+# on the other kind is what no recovery can undo, and efuse for the same
+# reason.
+#
+# Sources: the partition table of this phone (by-name), the recovery table
+# of the same build, and the backup flags of the community TWRP tree for
+# begonia (RC1844's twrp_redmi_begonia).
+[backup]
+efs = [
+    # Identity.
+    "nvram",
+    "nvdata",
+    "nvcfg",
+    "protect1",
+    "protect2",
+    "persist",
+    "seccfg",
+    "proinfo",
+    "boot_para",
+    "expdb",
+    "para",
+    "misc",
+    "logo",
+    "frp",
+    "otp",
+    # Firmware: the bootloaders, the trusted applications' images, the
+    # modem, the coprocessors, the camera and audio DSPs, and the device
+    # tree overlay the panel and the board are described in.
+    "lk",
+    "lk2",
+    "tee1",
+    "tee2",
+    "gz1",
+    "gz2",
+    "md1img",
+    "scp1",
+    "scp2",
+    "spmfw",
+    "sspm_1",
+    "sspm_2",
+    "cam_vpu1",
+    "cam_vpu2",
+    "cam_vpu3",
+    "audio_dsp",
+    "dtbo",
+]
+# What of the data partition a backup leaves out because the secure world
+# keeps it in step with itself, or because it is made again at each boot.
+# `extm` is the one every Xiaomi phone needs left out: it is written at
+# each boot, and an older copy restored over it is what makes most restores
+# fail with ENOKEY (kirklin/skyward#103). Microtrust's TEE keeps its trusted
+# applications' data and the fingerprint templates under /data/vendor/thh
+# and its key provisioning beside it, and the fingerprint service its own
+# folder at the top. None of these has been read back on this phone yet: it
+# waits for the data partition to be opened, which decryption does.
+data_skipped = ["extm", "vendor/thh", "vendor/key_provisioning", "vendor/fpdata", "mofp"]
+
+# The nodes the phone's secure world is reached through are made by the
+# kernel as system:system, 0660, with the recovery's own ueventd rules
+# applied (checked on the phone: /dev/teei_client, /dev/teei_config and
+# /dev/teei_fp), so no [[owners]] table is needed to hand them over. The
+# programs that use the phone's keys are started as the installed system's
+# own init scripts say, which the recovery reads off the partitions it
+# mounts; naming them here again would have it start them twice.
+#
+# There is no [wlan] table: the phone's WLAN is driven by MediaTek's own
+# stack (conninfra), which the recovery's kernel does not carry, and no
+# cnss2 node exists for the Qualcomm path to bring up.
+#
+# There is no [touch] table: the panel reports positions directly, and
+# nothing turns raw frames into touches on this phone.
+#
+# There is no [stock] table on purpose. Skyward takes the recovery
+# partition out of a build's payload-based full update package, and MIUI 11
+# and 12 packages for this phone are block-based zips that hold no recovery
+# image at all. The stock recovery this image is built on is given to the
+# packer as a file instead:
+#
+#   skyward-pack recovery --stock <stock recovery.img> ...
+#
+# The one used here is the stock recovery of V12.5.6.0.RGGCNXM (Android 11,
+# RP1A.200720.011): a header version 2, 2048-byte pages, a gzip ramdisk of
+# 898 entries, a recovery dtbo of 88,269 bytes and a device tree of 165,266,
+# and a signed AVB footer of its own.
+#
+#   SHA-256 822b64fa7dd66f56f0e814fce499e52b61f9e7af69563620ffb81b35ed058bc4
