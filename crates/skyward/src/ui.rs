@@ -42,7 +42,7 @@ use skyward_ui::app::{
 };
 use skyward_ui::fmt::TimeZone;
 use skyward_ui::settings::Keeper;
-use skyward_ui::surface::kms::KmsSurface;
+use skyward_ui::display::Display;
 use skyward_ui::{Canvas, Fonts, Lang, Surface};
 use skyward_vab::{Merge, Standing};
 use std::collections::{BTreeSet, VecDeque};
@@ -92,10 +92,21 @@ struct Backlight {
 
 impl Backlight {
     fn open() -> Result<Self> {
-        let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
-            .context("read /sys/class/backlight")?
-            .map(|e| e.map(|e| e.path()))
-            .collect::<std::io::Result<_>>()?;
+        // A panel the display driver drives is a backlight of its own. A
+        // phone whose kernel drives the panel through the leds class, as
+        // MediaTek's kernels of the 4.14 era do, has no backlight class at
+        // all: its panel is the lcd-backlight led, and the range that led
+        // gives is the panel's own.
+        match fs::read_dir("/sys/class/backlight") {
+            Ok(dirs) => Self::of_panel(dirs),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::of_led(),
+            Err(e) => Err(e).context("read /sys/class/backlight"),
+        }
+    }
+
+    /// The backlight device, as the display driver makes them.
+    fn of_panel(dirs: std::fs::ReadDir) -> Result<Self> {
+        let mut dirs: Vec<PathBuf> = dirs.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>()?;
         dirs.sort();
         // Qualcomm panels expose panel0-backlight; take it when present.
         let dir = dirs
@@ -113,6 +124,24 @@ impl Backlight {
         };
         let top = normal_max(read("max_brightness")?)?;
         let level = read("brightness")?;
+        Ok(Backlight { path: dir.join("brightness"), top, level })
+    }
+
+    /// The panel as the leds class makes it, whose brightness is the whole
+    /// range the panel is driven at.
+    fn of_led() -> Result<Self> {
+        let dir = PathBuf::from("/sys/class/leds/lcd-backlight");
+        let read = |name: &str| -> Result<u32> {
+            fs::read_to_string(dir.join(name))
+                .with_context(|| format!("read {}/{name}", dir.display()))?
+                .trim()
+                .parse()
+                .with_context(|| format!("parse {name}"))
+        };
+        let top = read("max_brightness")?;
+        ensure!(top > 0, "{} drives the panel at no strength", dir.display());
+        let level = read("brightness")?;
+        eprintln!("backlight {} brightens with {level} of {top}", dir.display());
         Ok(Backlight { path: dir.join("brightness"), top, level })
     }
 
@@ -1138,7 +1167,7 @@ struct Pages<'a> {
     info: skyward_info::DeviceInfo,
     unread: Untaken,
     fonts: Fonts,
-    surface: KmsSurface,
+    surface: Display,
     /// The frame last drawn.
     screen: Canvas,
     inputs: Inputs,
@@ -1259,7 +1288,7 @@ impl<'a> Pages<'a> {
         untaken(&mut unread.battery, "the battery", battery.as_ref().err())?;
         let info = skyward_info::collect_with(cfg, battery.unwrap_or_default())?;
         let fonts = Fonts::load(font, 0, mono)?;
-        let mut surface = KmsSurface::open("/dev/dri/card0")?;
+        let mut surface = Display::open()?;
         let (w, h) = surface.size();
         // A touch controller that follows the panel wakes as the panel goes
         // from rest to running, and at no other time. The recovery service
