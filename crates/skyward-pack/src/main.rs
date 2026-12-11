@@ -7,6 +7,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 mod avb;
+#[cfg(unix)]
 mod described;
 
 use skyward_bootimg::{BootImage, Ramdisk};
@@ -92,6 +93,7 @@ enum Cmd {
     /// under `out` as the partition and then the path in it. Only the
     /// parts of the package that hold these files are downloaded, each
     /// checked against the package's own sum of it.
+    #[cfg(unix)]
     Described {
         /// The device configuration, devices/<codename>.toml.
         #[arg(long)]
@@ -186,6 +188,7 @@ fn main() -> Result<()> {
                 None => Ok(()),
             }
         }
+        #[cfg(unix)]
         Cmd::Described { config, partitions, out } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
             let partitions = if partitions.is_empty() { skyward_programs::phone::PARTITIONS.map(str::to_string).to_vec() } else { partitions };
@@ -288,18 +291,22 @@ fn write(out: &Path, img: &BootImage, bytes: &[u8]) -> Result<()> {
 
 fn list(image: &Path) -> Result<()> {
     let img = BootImage::read(image)?;
-    let h = &img.header;
     println!(
-        "header v{}  kernel {} bytes  ramdisk {} bytes  {:?}",
-        h.header_version(),
+        "header v{}  page {}  kernel {} bytes  ramdisk {} bytes  {:?}",
+        img.header_version(),
+        img.page_size(),
         img.kernel.len(),
         img.ramdisk.len(),
-        h.osversionpatch
+        img.header.osversionpatch()
     );
+    if !img.recovery_dtbo.is_empty() || !img.dtb.is_empty() || !img.second.is_empty() {
+        println!("second stage {} bytes, recovery dtbo {} bytes, device tree {} bytes", img.second.len(), img.recovery_dtbo.len(), img.dtb.len());
+    }
     if img.ramdisk.is_empty() {
         return Ok(());
     }
     let rd = Ramdisk::decode(&img.ramdisk)?;
+    println!("ramdisk packed {:?}", rd.compression);
     for e in &rd.entries {
         println!("{:06o} {:>5}:{:<5} {:>10}  {}", e.mode, e.uid, e.gid, e.data.len(), e.name);
     }

@@ -37,7 +37,7 @@ impl Start {
 /// beside it, compressed as the vendor ramdisk before it is, for the kernel
 /// to read on into it from there.
 fn archive(at: &str, program: &[u8], start: &Start) -> Result<Vec<u8>> {
-    let mut rd = Ramdisk { entries: Vec::new() };
+    let mut rd = Ramdisk::default();
     rd.add(at, 0o750, program.to_vec())?;
     rd.add(START, 0o644, toml::to_string(start).context("write what the system starts with")?.into_bytes())?;
     Ok(lz4_legacy(&rd.archive()?))
@@ -105,7 +105,7 @@ pub fn with_program(image: &[u8], own_ramdisk: Option<u64>, program: &[u8], star
 pub(crate) mod tests {
     use super::*;
     use crate::state::tests::area;
-    use abootimg_oxide::{HeaderV3, OsVersionPatch};
+    use abootimg_oxide::{Header, HeaderV3, OsVersionPatch};
 
     /// A version 4 init_boot image with `ramdisk` and no kernel, filling a
     /// partition of a MiB.
@@ -117,7 +117,7 @@ pub(crate) mod tests {
             cmdline: Box::new([0; 1536]),
             v4_signature_size: Some(0),
         };
-        let mut image = BootImage { header, kernel: Vec::new(), ramdisk: ramdisk.to_vec() }.to_bytes().unwrap();
+        let header = Header::V3(header); let mut image = BootImage { header, kernel: Vec::new(), ramdisk: ramdisk.to_vec(), second: Vec::new(), recovery_dtbo: Vec::new(), dtb: Vec::new() }.to_bytes().unwrap();
         image.resize(1 << 20, 0);
         image
     }
@@ -165,7 +165,7 @@ pub(crate) mod tests {
         assert!(starts_from_data(&ours));
         // A system's own archive is an LZ4 archive too, and Skyward's
         // comes after it.
-        let its_own = lz4_legacy(&Ramdisk { entries: Vec::new() }.archive().unwrap());
+        let its_own = lz4_legacy(&Ramdisk::default().archive().unwrap());
         let (after_its_own, _) = with_start(&template(&its_own), b"program", &start()).unwrap();
         assert!(starts_from_data(&after_its_own));
         assert!(!starts_from_data(&template(&its_own)), "the installed system's own image");
