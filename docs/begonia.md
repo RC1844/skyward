@@ -17,7 +17,7 @@
 | B | 显示（fbdev 后端 + 背光 leds 回落） | 🟡 代码完、待真机 | `crates/skyward-ui/src/display.rs`；`cargo check --target aarch64-linux-android` 通过 |
 | C | 触摸与唤醒 | ⬜ 待真机 | 内建 NVT 驱动直出，0.5.2 现成能力 |
 | D | 振动（vibrator sysfs 后端） | 🟡 代码完、待真机 | `crates/skyward/src/haptics.rs`；sysfs 语义已实测（§5） |
-| E | SD 卡（`Place::Card` + utf8 挂载） | ⬜ 未开始 | 内核 `CONFIG_NLS_UTF8=y` 已在真机确认 |
+| E | SD 卡（`Place::Card` + utf8 挂载） | 🟡 代码完、待真机 | 提交 `54132f1`/`b91a9e2`；内核 `CONFIG_NLS_UTF8=y` 已在真机确认 |
 | F | MTP（内核 `mtp.gs` 端口） | ⬜ 未开始 | 内核 `usb_f_mtp` 已加载，`/dev/mtp_usb` 待建 |
 | G | 非 A/B 与 MTK 分区（启动路径、fstab 扫描、BCB、metadata 容错） | 🟡 启动路径已通 | 提交 `b61eeeb`/`82056ad`；挂载页仍会报 not an A/B phone |
 | H | 密钥链与解密（keymaster 4.0 HIDL / fscrypt v1） | ⬜ stretch | 不在本轮验收内 |
@@ -86,13 +86,19 @@
   `duration`（只写文件）、`brightness = share × max`、`activate = 1`，驱动自己停。
 - 真机已确认的 sysfs 语义见 §5；**脉宽与强度尚未标定**。
 
-### E. SD 卡（⬜）
+### E. SD 卡（🟡 代码完、待真机）
 
-- 目标：`Place::Card`（文件管理、从卡安装、备份到卡）+ 挂载到 `/external_sd`，
-  `vfat|msdos → iocharset=utf8`；卡按 `/sys/block/*/device/type == SD` 发现（本机 `mmcblk0`）。
-- 先取真因：读卡上 LFN 的 UTF-16LE 原始字节（按 BPB 正确算数据区），
-  再定「卡上名字是否已损坏 / 内核编码 / 挂载被覆盖」三种结论。
-- 语言文件 15 份同步加键，`skyward-preview --lang` 查溢出。
+- `skyward-block/src/card.rs`：按 `/sys/block/*/device/type == SD` 找卡（本机 `mmcblk0`，
+  手机的 UFS 存储报另一种 kind，被略过；`mmcblk0boot0/1` 不是卡上的文件），
+  与 USB 盘共用 `usb::drive_at` 的磁盘/分区扫描；空卡槽是 0 扇区磁盘，不当作卡。
+- `skyward-ui`：`Place::Card` 与 `Removable`（原 `UsbDrive` 类型改名），
+  文件管理、从卡安装、备份到卡、从卡恢复、设置里记住去向；
+  `[card]`、`[place] card`、`[install] choose_on_card`、`[install.title] from_card`、
+  `[installing]/[flash]/[backup.job]` 的「别拔卡」提示、`[choose]` 的空状态，
+  15 个语言文件同步（zh-Hans/zh-Hant/ja/de/es/fr/ru 已翻译，其余暂用英文）。
+- `skyward/src/ui.rs`：每秒查一次卡，见到就挂到 `/mnt/card`（只读，
+  `vfat` 用 `utf8`、`exfat/ntfs3` 用 `iocharset=utf8`），备份/删除时临时改为可写。
+- 待真机：中文名显示、从卡安装、备份到卡；以及「卡上 LFN 是否本来就坏了」的取证。
 
 ### F. MTP（⬜）
 
