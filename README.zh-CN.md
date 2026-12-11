@@ -95,7 +95,7 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
 ### 🚧 施工中
 
-这些机型的镜像按照各自的原厂固件构建，还没有在真机上试过。屏幕、触摸、WLAN 和振动已经配置好。解密 data 分区所需的程序由 Skyward 在手机上从已安装系统的 init 脚本和服务描述中读出，每个机型的读取结果都用原厂固件核对过，这些程序在这些机型上的运行情况还没有验证。
+这些机型的镜像按照各自的原厂固件构建，还没有在真机上试过。其中 Redmi Note 8 Pro 没有可供本工具从中取出 recovery 分区的完整更新包：它的镜像用这台机固件里的原厂 recovery 作为底包，直接交给打包器。屏幕、触摸、WLAN 和振动已经配置好。解密 data 分区所需的程序由 Skyward 在手机上从已安装系统的 init 脚本和服务描述中读出，每个机型的读取结果都用原厂固件核对过，这些程序在这些机型上的运行情况还没有验证。
 
 | 机型 | 代号 | 构建所用的系统版本 |
 | --- | --- | --- |
@@ -117,6 +117,7 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 | 🚧 REDMI K90 Ultra | `warsaw` | OS3.0.309.0.WHPCNXM（Android 16） |
 | 🚧 REDMI K100 Pro | `athens` | OS4.0.4.0.XPICNXM（Android 17） |
 | 🚧 REDMI K100 Pro Max | `songyuan` | OS4.0.4.0.XGNCNXM（Android 17） |
+| 🚧 Redmi Note 8 Pro | `begonia` | V12.5.6.0.RGGCNXM（Android 11） |
 
 ## 安装 Skyward
 

@@ -25,12 +25,13 @@
 | 16（OS3.0.x） | ✅ 13 台 | ⚠️ 两台社区实机（非本仓） |
 | 17（OS4.0.x） | ✅ 9 台 | ❌ |
 | 14 / 15 | ⚠️ 无机型 | ❌ |
-| 11 / 12 / 13 | ⚠️ 无机型 | ❌ |
+| 11 / 12 / 13 | ⚠️ 无机型 | 🚧 一台在仓内适配（`begonia`，见 [begonia.md](begonia.md)） |
 
-仓库 22 台全部高通（8 Gen 2 / 8 Gen 3 / 8 Elite / 8 Elite Gen 5）。MTK 有两台
-社区实机移植，尚未并入上游：[#108](https://github.com/kirklin/skyward/issues/108)
-红米 9A `dandelion`（MT6765、A-only）、[#109](https://github.com/kirklin/skyward/issues/109)
-REDMI Note 15 Pro 5G `lapis`（MT6878、无 recovery 分区、**解密已通**）。
+仓库 22 台全部高通（8 Gen 2 / 8 Gen 3 / 8 Elite / 8 Elite Gen 5）。另有一台联发科机型在仓内适配：
+Redmi Note 8 Pro（`begonia`，MT6785，Android 11，header v2、gzip ramdisk、fbdev 显示），
+进度与已核实的事实见 [begonia.md](begonia.md)。MTK 另有两台社区实机移植尚未并入上游：
+[#108](https://github.com/kirklin/skyward/issues/108) 红米 9A `dandelion`（MT6765、A-only）、
+[#109](https://github.com/kirklin/skyward/issues/109) REDMI Note 15 Pro 5G `lapis`（MT6878、无 recovery 分区、**解密已通**）。
 
 ### 0.2 流程
 

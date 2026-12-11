@@ -181,7 +181,14 @@ fn main() -> Result<()> {
             write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index)?)
         }
         Cmd::Stock { config, out } => {
-            let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
+            // A phone whose maker ships no package with a recovery partition
+            // in it names no stock build: its recovery is handed to the packer
+            // as the file the phone or its firmware holds, and a build of it
+            // is made where that file is. The lines a build reads say so.
+            let Some(stock) = skyward_config::DeviceConfig::load(&config)?.stock else {
+                println!("stock=none");
+                return Ok(());
+            };
             println!("version={}\npackage={}\nrecovery={}", stock.version, stock.package, stock.recovery);
             match out {
                 Some(out) => take_stock_recovery(&stock, &out),

@@ -139,11 +139,14 @@ recovery 里长跑的手机自带程序（触摸处理、CPU 调频脚本、密�
 | 字段 | 类型 | 必填 | 含义 |
 | --- | --- | --- | --- |
 | `click` | i16 | 否 | 驱动内置波形编号（保留 waveform 的机型） |
-| `resonance` | string | **是** | **绝对路径**，驱动报共振频率的文件（单位 0.1 Hz） |
+| `resonance` | string | 二选一 | **绝对路径**，驱动报共振频率的文件（单位 0.1 Hz）；有 force-feedback 设备的机型 |
+| `sysfs` | string | 二选一 | **绝对路径**，振动器在 leds 类里的目录（有 `brightness`/`max_brightness`/`activate`）；没有 force-feedback 设备的机型 |
 | `strength` | `{lightest,strongest}` | **是** | 见下 |
 | `scale_samples` | bool | 否 | 驱动只认两档强度时，把强度做进采样 |
 
 `strength` 校验：`0 < lightest < strongest ≤ 1`。两个都填 1 会被拒。
+
+`resonance` 与 `sysfs` 至少给一个，路径都必须是绝对路径。`sysfs` 的机型没有采样可放：一次点击就是一段脉宽（写 `duration`、`brightness`、`activate`，驱动自己停），`strength` 是写进 `brightness` 的比例。
 
 ## 10. `[logd]` / `[libraries]`
 
