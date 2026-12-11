@@ -51,6 +51,7 @@ pub const ENTRIES: &[Entry] = &[
     entry(INSTALL, HOME, Screen::Install, keys::INSTALL),
     entry(texts::install::title::FROM_STORAGE, INSTALL, Screen::Install, keys::FROM_STORAGE),
     entry(texts::install::title::FROM_USB_DRIVE, INSTALL, Screen::Install, keys::FROM_USB_DRIVE),
+    entry(texts::install::title::FROM_CARD, INSTALL, Screen::Install, keys::FROM_CARD),
     entry(texts::install::title::FROM_COMPUTER, INSTALL, Screen::Install, keys::FROM_COMPUTER),
     entry(page::BACKUP, HOME, Screen::Backup, keys::BACKUP),
     entry(page::RESTORE, HOME, Screen::Restore, keys::RESTORE),

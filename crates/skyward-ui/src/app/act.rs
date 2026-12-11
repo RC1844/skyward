@@ -748,8 +748,10 @@ impl App {
                     Some(match (s.backup_to, &s.usb_drive) {
                         (Place::Storage, _) if s.data == Data::Erased => DATA_ERASED,
                         (Place::Storage, _) => DECRYPT_FIRST,
-                        (Place::UsbDrive, Some(UsbDrive::Unreadable(_))) => USB_DRIVE_UNREADABLE,
+                        (Place::UsbDrive, Some(Removable::Unreadable(_))) => USB_DRIVE_UNREADABLE,
                         (Place::UsbDrive, _) => USB_DRIVE_WANTED,
+                        (Place::Card, Some(Removable::Unreadable(_))) => CARD_UNREADABLE,
+                        (Place::Card, _) => CARD_WANTED,
                     })
                 };
                 let backup = Effect::Backup { parts: s.backup, place: s.backup_to, compress: s.compress, verify: s.verify };

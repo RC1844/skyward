@@ -19,6 +19,7 @@ const PARTS: [&str; 5] = ["boot", "system", "data", "media", "modem"];
 /// Where a backup goes, by name.
 const STORAGE: &str = "storage";
 const USB_DRIVE: &str = "usb_drive";
+const CARD: &str = "sd_card";
 /// The logs exported, and where they go, by name, in the order of the page
 /// that exports them.
 const LOGS: [&str; 2] = ["recovery", "kernel"];
@@ -78,7 +79,7 @@ pub struct Install {
 pub struct Backup {
     /// The parts it takes: boot, system, data and modem.
     pub parts: Vec<String>,
-    /// Where it goes: storage, or usb_drive.
+    /// Where it goes: storage, usb_drive, or sd_card.
     pub to: String,
     pub compress: bool,
     pub verify: bool,
@@ -140,6 +141,7 @@ impl Settings {
                 to: match state.backup_to {
                     Place::Storage => STORAGE,
                     Place::UsbDrive => USB_DRIVE,
+                    Place::Card => CARD,
                 }
                 .to_string(),
                 compress: state.compress,
@@ -202,6 +204,7 @@ impl Settings {
         match self.backup.to.as_str() {
             STORAGE => state.backup_to = Place::Storage,
             USB_DRIVE => state.backup_to = Place::UsbDrive,
+            CARD => state.backup_to = Place::Card,
             _ => {}
         }
         state.compress = self.backup.compress;
