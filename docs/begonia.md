@@ -1,0 +1,219 @@
+# begonia（Redmi Note 8 Pro / MT6785）适配计划与进度
+
+> 状态：**进行中**。打包链已通并逐字节校验；显示/振动/背光的平台代码已落地编译，等真机验证。
+> 依据：[NEW-DEVICE-PLAN.md](NEW-DEVICE-PLAN.md) 的流程，加上社区已有适配作为蓝本：
+> 社区 TWRP/SHRP 树（`twrp_redmi_begonia`、`twrp_redmi_begonia_ZyCromerZ`、
+> `twrp_device_redmi_begonia_BitsAndBytes`）、社区 Skyward MTK 移植
+> （`Simlalsy/skyward-dandelion`，基线 0.5.2）及其工程记录。
+>
+> 适配方式：设备事实全部重新采集；平台能力在 0.5.2 上按社区蓝本重写，**不搬运**
+> 任何旧的 begonia 工作树；旧工作树只当「已知坑清单」。
+
+## 1. 进度一览
+
+| # | 工作包 | 状态 | 证据 |
+| --- | --- | --- | --- |
+| A | 引导镜像 v0–v2 与 gzip ramdisk、打包器 | ✅ 完成 | 提交 `6958cc1`；§4 的逐字段校验 |
+| B | 显示（fbdev 后端 + 背光 leds 回落） | 🟡 代码完、待真机 | `crates/skyward-ui/src/display.rs`；`cargo check --target aarch64-linux-android` 通过 |
+| C | 触摸与唤醒 | ⬜ 待真机 | 内建 NVT 驱动直出，0.5.2 现成能力 |
+| D | 振动（vibrator sysfs 后端） | 🟡 代码完、待真机 | `crates/skyward/src/haptics.rs`；sysfs 语义已实测（§5） |
+| E | SD 卡（`Place::Card` + utf8 挂载） | ⬜ 未开始 | 内核 `CONFIG_NLS_UTF8=y` 已在真机确认 |
+| F | MTP（内核 `mtp.gs` 端口） | ⬜ 未开始 | 内核 `usb_f_mtp` 已加载，`/dev/mtp_usb` 待建 |
+| G | 非 A/B 与 MTK 分区（fstab 扫描、BCB、metadata 容错） | 🟡 部分 | `skyward-block/src/fstab.rs` 已按 `androidboot.hardware` 扫描 |
+| H | 密钥链与解密（keymaster 4.0 HIDL / fscrypt v1） | ⬜ stretch | 不在本轮验收内 |
+| I | `devices/begonia.toml` | ✅ 完成 | `cargo test -p skyward-config` 29 项通过 |
+| J | 镜像产物与静态校验 | ✅ 完成 | §4，`target/begonia/skyward-begonia.img` |
+| K | 真机验证（P3 清单，adb 推送不刷机） | ⬜ 进行中 | 见 §5 |
+| L | 文档 / CI / 按子系统提交 | 🟡 部分 | 本文；CI 放行无 `[stock]` 机型待做 |
+
+## 2. 这台机的事实（每条注明出处）
+
+| 事实 | 值 | 出处 |
+| --- | --- | --- |
+| 身份 | `begonia` / Redmi Note 8 Pro / Redmi | `ro.product.device` |
+| 版本 | Android 11 / `V12.5.6.0.RGGCNXM` | `ro.build.version.release` / `incremental` |
+| 内核 | 4.14.186，非 GKI | `/proc/version` |
+| A/B | 否（`slot_suffix` 空，无 boot control） | `getprop` |
+| 引导头 | **v2**，page 2048，kernel 14,402,320，ramdisk 16,971,578（gzip），dtbo 88,269，dtb 165,266 | 解开原厂 `recovery.img` |
+| 分区 | 独立 `recovery` 分区；`misc` 与 `para` **都存在** | `ls /dev/block/by-name` |
+| 文件系统支持 | `vfat/msdos/sdfat/exfat/iso9660`；`CONFIG_NLS_UTF8=y`；`CONFIG_RD_GZIP=y` | `/proc/filesystems`、`/proc/config.gz` |
+| 显示 | 无 `/dev/dri`；`/dev/graphics/fb0` = 1088×7104 virtual、stride 4352、32bpp、模式 1080×2340 | `adb` |
+| 背光 | **无** `/sys/class/backlight`；走 `/sys/class/leds/lcd-backlight`（max 2047） | `adb` |
+| 触摸 | `NVTCapacitiveTouchScreen` 在 `event2`，驱动内建（`/sys/module` 无触摸模块） | `adb` |
+| 振动 | `/sys/class/leds/vibrator`（MT6360 LRA，max 2047，无 FF 设备）：`duration` 只写、`activate` 启动并由驱动自动清除、`brightness` 幅度 | `adb` 实测 |
+| 密钥栈 | Keymaster 4.0 **HIDL**(beanpod) + Gatekeeper 1.0 HIDL + Microtrust teei | 原厂 ramdisk 的 `init.recovery.mt6785.rc` |
+| 加密 | `/data` ext4 `fileencryption=aes-256-xts:aes-256-cts:v1`，无 `metadata_encryption` | 原厂 `recovery.fstab` |
+| TEE 节点 | `/dev/teei_client|config|fp` 已是 `system:system 0660` | `ls -lZ` |
+| fstab | `/vendor/etc/fstab.mt6785`（另有 `fstab.emmc`、`fstab.enableswap`） | `ls /vendor/etc` |
+| MTP | 内核模块 `usb_f_mtp` 已加载；gadget 现为 `ffs.adb, ffs.fastboot, ffs.mtp` | `adb` |
+| 链接 | ramdisk 有 `system/bin/linker64` 与 `libc++.so` | 解开原厂 ramdisk |
+| 原厂 recovery 摘要 | SHA-256 `822b64fa7dd66f56f0e814fce499e52b61f9e7af69563620ffb81b35ed058bc4` | 本地文件 |
+
+## 3. 工作包明细
+
+### A. 引导镜像与打包（✅ 已提交 `6958cc1`）
+
+- `skyward-bootimg/src/image.rs`：`BootImage` 按 header 布局 v0/v1/v2；
+  自行按 page 排布 kernel / ramdisk / second / recovery_dtbo / dtb，
+  写回时重算 `recovery_dtbo_offset` 与旧式 SHA-1 摘要
+  （`sha1(每段) + LE 长度`，缺段补 0 长度）。
+- `skyward-bootimg/src/ramdisk.rs`：`Compression { Lz4Legacy, Gzip }`，
+  decode 按魔数识别，encode 保持原格式（gzip 用 `flate2`，写在进程内、无时间戳）。
+- `skyward-pack`：`list/repack/recovery` 全部走通；`skyward-programs` 与
+  `rust-fs-*` 挪到 `cfg(unix)`，Windows 主机可编。
+- 测试：v2 合成镜像 round-trip、页对齐、dtbo/dtb 位置、摘要规则、截断拒绝、v4 不回归。
+
+### B. 显示（🟡 待真机）
+
+- 新增 `crates/skyward-ui/src/display.rs`：`fb::FbSurface`（`FBIOGET_*`、
+  mmap、按 `red.offset > blue.offset` 判 BGR、按 `stride` 写行、双缓冲 `FBIOPAN_DISPLAY`、
+  blank 三态）+ `pub enum Display { Kms, Fb }`，`Display::open()` 先试 `/dev/dri/card0`，
+  失败回退 `/dev/graphics/fb0`，两者皆无时把两条错误一起报出来。
+- `crates/skyward/src/ui.rs`：`surface` 改为 `Display`；背光在原路径之外
+  支持 `/sys/class/leds/lcd-backlight`（无 `/sys/class/backlight` 时）。
+- 验收：满屏 1080×2340、无重影、息屏/亮屏正常、背光滑杆有效。
+
+### C. 触摸
+
+- 内建 NVT 驱动直出坐标，0.5.2 的 evdev 输入即可；`app/input.rs` 的
+  「手指落下即唤醒」保留。等真机确认命中位置与唤醒。
+
+### D. 振动（🟡 待真机）
+
+- `skyward-config`：`Haptics.resonance` 变 `Option`，新增 `Haptics.sysfs`；
+  校验「二者至少一个、路径绝对、强度区间不变」。
+- `crates/skyward/src/haptics.rs`：`Backend { Evdev, Sysfs }`；sysfs 侧写
+  `duration`（只写文件）、`brightness = share × max`、`activate = 1`，驱动自己停。
+- 真机已确认的 sysfs 语义见 §5；**脉宽与强度尚未标定**。
+
+### E. SD 卡（⬜）
+
+- 目标：`Place::Card`（文件管理、从卡安装、备份到卡）+ 挂载到 `/external_sd`，
+  `vfat|msdos → iocharset=utf8`；卡按 `/sys/block/*/device/type == SD` 发现（本机 `mmcblk0`）。
+- 先取真因：读卡上 LFN 的 UTF-16LE 原始字节（按 BPB 正确算数据区），
+  再定「卡上名字是否已损坏 / 内核编码 / 挂载被覆盖」三种结论。
+- 语言文件 15 份同步加键，`skyward-preview --lang` 查溢出。
+
+### F. MTP（⬜）
+
+- 社区结论：主机不会对 FunctionFS MTP 发数据阶段，应绑定内核自带的 `mtp.gs`
+  （即 `usb_f_mtp`）。做法：新增 `skyward-mtp` 的内核端口（`/dev/mtp_usb`，
+  `MTP_RECEIVE_FILE` / `MTP_SEND_FILE_WITH_HEADER` / `MTP_SEND_EVENT` 的 ioctl 按
+  UAPI 推导），`service.rs` 增加 `Port` 枚举，`mtp.rc` 两个功能都建、
+  按 `sys.usb.mtp.ready` / `sys.usb.ffs.mtp.ready` 分别绑定；并修
+  `SEND_OBJECT_INFO` 不在 `Incoming::Dataset` 的缺陷。
+- 不刷机期间的验证：用 configfs 手工建 `mtp.gs0` 并重绑 UDC 等效复现；
+  ramdisk 里的正式路径记为「待一次刷机确认」。
+
+### G. 非 A/B 与 MTK 分区（🟡 部分）
+
+- `skyward-block/src/fstab.rs`：不再写死 `fstab.qcom`，按
+  `androidboot.hardware=` 选 `fstab.<hw>` 并读全部 `fstab*`；带单元测试。
+- 待做：`Slot::None` 的完整退化、BCB 的 `misc`/`para` 双探测、`/metadata` 非文件系统容错。
+
+### H. 密钥链与解密（⬜ stretch，不阻塞本轮）
+
+- 顺序：`secure.rs` 键服务按 AIDL→HIDL 发现、boot control 可选、`hwservicemanager`
+  先于任何 HIDL 服务、`teei_daemon` 再先于 keymaster/gatekeeper；
+  Keymaster 4.0 HIDL 后端；fscrypt v1（与 vold 一致：双重 SHA512 取前 8 字节、
+  `struct fscrypt_key` 72 字节、session keyring、三前缀）；`keystore2` alias 按 BLOB 绑。
+- 风险：社区 TWRP 树明说「不能解密 /data」，不承诺打通。
+
+### I. `devices/begonia.toml`（✅）
+
+- 全部字段带出处注释；`[haptics].sysfs`；`[partitions].mounted = ["vendor","persist"]`；
+  `[backup].efs` 取自本机分区表 ∩ 社区 TWRP 树的 backup 标记；
+  `data_skipped` 含 `extm`（上游 #103）。
+- 无 `[wlan]`（conninfra 不在 recovery 内核）、无 `[touch]`（直出）、
+  无 `[stock]`（MIUI 12.5 是 block-based 包，不含 recovery 镜像）——理由都写在注释里。
+
+### J. 产物与静态校验（✅）
+
+见 §4。
+
+### K. 真机验证（⬜）
+
+见 §5 的清单；不刷机，只 `adb push` 二进制与配置，必要时用 configfs 模拟 init 的动作。
+
+### L. 文档 / CI / 提交
+
+- 本文；`devices/begonia.toml` 的注释即设备事实文档。
+- 待做：README 双语机型表、`docs/DEVICE-CONFIG.md` 新字段、`NEW-DEVICE-PLAN` 状态表、
+  CI 对无 `[stock]` 机型输出 `stock=none` 并跳过（不打红矩阵）。
+
+## 4. 打包与静态校验记录
+
+```
+# 原厂基座
+stock = F:\Work\Rom\backup\recovery-STOCK-MIUI.img   (67,108,864 B, v2, page 2048)
+sha256 822b64fa7dd66f56f0e814fce499e52b61f9e7af69563620ffb81b35ed058bc4
+
+# 1) 只重建 ramdisk，验证布局与摘要
+skyward-pack repack <stock> target\begonia\repack.img
+  -> 31,571,968 B；dtbo 偏移重算到 31,315,968（= ramdisk 末尾按页对齐）
+  -> header 摘要 4537f32399bef93ef1b02a8db0b5a08afb401434，与独立按
+     「每段 SHA-1 + 每段 LE u32 长度」算出的值一致；尾部 12 字节为 0
+
+# 2) 完整镜像
+skyward-pack recovery --stock <stock> \
+  --binary target\aarch64-linux-android\release\skyward \
+  --system-init target\system-init\aarch64-linux-android\release\system-init \
+  --config devices\begonia.toml --font resources\fonts\MiSansVF.ttf \
+  --mono resources\fonts\KirkMono-Regular.ttf \
+  --mono-license resources\fonts\KirkMono-OFL.txt \
+  --out target\begonia\skyward-begonia.img
+  -> 67,108,864 B（正好一个分区）
+  -> page 2048；kernel 14,402,320；gzip ramdisk 36,050,549（解开 62,518,708）
+  -> dtbo 88,269 @50,456,576；dtb 165,266；摘要校验通过
+  -> AVBf footer，vbmeta @50,712,576（未签名，rollback 0，继承原厂）
+  -> ramdisk 内：system/bin/recovery 10,552,904；skyward/system-init 1,098,840；
+     skyward/device.toml 6,149；MiSansVF.ttf 20,093,424；skyward-mtp.rc
+```
+
+## 5. 真机验证记录
+
+不刷机；`adb push` 到 `/system/bin/recovery` 与 `/skyward/device.toml` 后
+`setprop ctl.stop/start recovery` 迭代。
+
+| 项目 | 结果 | 证据 / 备注 |
+| --- | --- | --- |
+| 振动 sysfs 语义 | ✅ 已探明 | `duration` 只写（读回 I/O error）；写 `activate=1` 后驱动在约 `duration` 后自行清 0 |
+| 背光路径 | ✅ 已探明 | 无 `/sys/class/backlight`，`leds/lcd-backlight` 0–2047 |
+| 触摸设备 | ✅ 已探明 | `event2` = `NVTCapacitiveTouchScreen`，驱动内建 |
+| 内核 MTP 功能 | ✅ 已探明 | `usb_f_mtp` 已加载；gadget 现为 ffs.* |
+| 显示/背光 | ⬜ 待验 | 新二进制已编好 |
+| 触摸与唤醒 | ⬜ 待验 | |
+| 振动（强度/脉宽） | ⬜ 待验 | |
+| SD 卡中文名 | ⬜ 待验 | 未实现 |
+| 从卡安装 zip | ⬜ 待验 | 未实现 |
+| 备份 / 恢复（`extm` 已跳过） | ⬜ 待验 | |
+| 清除 / 终端 | ⬜ 待验 | |
+| MTP 拷贝 | ⬜ 待验 | 未实现 |
+| 解密 | ⬜ 不在本轮 | |
+
+> 2026-12-12 凌晨：真机在迭代中 adb 掉线（息屏后 CPU 挂起导致 adbd 失联），
+> 待点亮后继续。
+
+## 6. 继承自社区的关键结论
+
+1. **MTP**：主机对 FunctionFS 的 MTP 只发 `SendObjectInfo`、从不开始数据阶段；
+   应改绑内核自带 `mtp.gs`（`usb_f_mtp`），由内核搬数据，用户空间只解析容器。
+2. **显示**：MTK 4.14 内核无 DRM，`/dev/dri/card0` 不存在（dandelion 上那是 GPU），
+   必须走 fbdev；fb0 的 `yres_virtual` 常是整数倍，按 `yres` 步进 pan。
+3. **bootimg v2**：布局要自己排（含 dtbo/dtb），摘要要按段重算，否则 bootloader 可能拒。
+4. **gzip ramdisk**：这类机的内核常只带 `CONFIG_RD_GZIP`，ramdisk 要保持 gzip。
+5. **链接**：dandelion 的原厂 ramdisk 没有 `linker64`，必须静态链接；
+   **begonia 有 `linker64`，不需要静态**（已核对原厂 ramdisk）。
+6. **A-only**：`Slot::None`、BCB 容错、`/metadata` 挂载失败不阻断。
+7. **解密**：`pKMblob` 是 keystore2 `km_compat` 的 8 字节标记；FBE v1 加钥要与
+   vold 完全一致（描述符、payload、keyring、三前缀）。属于 stretch。
+
+## 7. 后续顺序
+
+1. 真机点亮 → 推新二进制 + 新配置 → 显示/背光 → 触摸/唤醒 → 振动标定。
+2. SD 卡（先取证卡上 LFN，再实现 `Place::Card`）。
+3. MTP 内核端口 + `SEND_OBJECT_INFO` 修复。
+4. A-only 收尾（Slot::None、BCB `para`、`/metadata` 容错）。
+5. 备份/恢复/清除/终端复测（确认 `extm` 跳过）。
+6. 文档、CI、按子系统提交；出 zip。
+7. 视时间做解密（stretch）。

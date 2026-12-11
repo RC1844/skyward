@@ -13,6 +13,8 @@
 > [TROUBLESHOOTING.md](TROUBLESHOOTING.md)（故障排查与救砖）、
 > [ARCHITECTURE.md](ARCHITECTURE.md)（仓库结构）、
 > [CONTRIBUTING.md](../CONTRIBUTING.md)（仓库约束）。
+>
+> 正在按本文适配的机型记录：[begonia](begonia.md)（Redmi Note 8 Pro，MTK + legacy v2）。
 
 ## 0. 一眼看全
 
