@@ -10,6 +10,8 @@ use anyhow::{Context, Result};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
+use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Where the kernel makes the function's node once init has created it.
 pub const NODE: &str = "/dev/mtp_usb";
@@ -21,6 +23,37 @@ const COMMAND_MAX: usize = dataset::HEADER + 5 * 4;
 /// The most a dataset container holds, as the responder takes them.
 const DATASET_MAX: usize = 512 * 1024;
 
+
+/// The thread serving the function, which a signal wakes out of the read it
+/// waits in: the kernel's read has no timeout of its own, and ignores being
+/// told not to block.
+static SERVING: AtomicU64 = AtomicU64::new(0);
+
+/// Set once the signal that wakes the thread is the one the recovery handles.
+static HANDLED: Once = Once::new();
+
+/// Handle the signal that wakes the serving thread, with none of the flags
+/// that would have the read it interrupts started again.
+fn install() -> Result<()> {
+    let mut failed = None;
+    HANDLED.call_once(|| {
+        extern "C" fn nothing(_: libc::c_int) {}
+        // Safety: the handler does nothing, and the action is one the
+        // kernel fills in as the call asks.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        let handler: extern "C" fn(libc::c_int) = nothing;
+        action.sa_sigaction = handler as usize;
+        action.sa_flags = 0;
+        unsafe { libc::sigemptyset(&mut action.sa_mask) };
+        if unsafe { libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()) } < 0 {
+            failed = Some(io::Error::last_os_error());
+        }
+    });
+    match failed {
+        Some(e) => Err(e).context("handle the signal that wakes the MTP thread"),
+        None => Ok(()),
+    }
+}
 // The ioctls the kernel's function takes, from linux/usb/f_mtp.h: a
 // `mtp_file_range` by its address, and a `mtp_event`.
 const SEND_FILE_WITH_HEADER: libc::c_ulong = 0x4020_4D00;
@@ -62,8 +95,27 @@ pub struct Port {
 
 impl Port {
     pub fn open() -> Result<Port> {
+        install()?;
         let node = OpenOptions::new().read(true).write(true).open(NODE).with_context(|| format!("open {NODE}"))?;
         Ok(Port { node })
+    }
+
+    /// Say that this thread is the one serving the function, so that a
+    /// storage wanted back wakes it out of the read it waits in.
+    pub fn serving_here(&self) {
+        // Safety: nothing is read of the thread's own state here, only the
+        // number the call answers with.
+        SERVING.store(unsafe { libc::pthread_self() } as u64, Ordering::Relaxed);
+    }
+
+    /// Ask the thread serving the function to come back to the phone: a read
+    /// it waits in ends with the signal, and the containers are asked again
+    /// once the phone has been attended to.
+    pub fn wake() {
+        let tid = SERVING.load(Ordering::Relaxed);
+        if tid != 0 {
+            unsafe { libc::pthread_kill(tid as libc::pthread_t, libc::SIGUSR1) };
+        }
     }
 
     /// Whether the computer has configured the function. The kernel binds it

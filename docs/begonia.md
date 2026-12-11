@@ -45,7 +45,7 @@
 | 加密 | `/data` ext4 `fileencryption=aes-256-xts:aes-256-cts:v1`，无 `metadata_encryption` | 原厂 `recovery.fstab` |
 | TEE 节点 | `/dev/teei_client|config|fp` 已是 `system:system 0660` | `ls -lZ` |
 | fstab | `/vendor/etc/fstab.mt6785`（另有 `fstab.emmc`、`fstab.enableswap`） | `ls /vendor/etc` |
-| MTP 拷贝 / 存储交接 | ⬜ 待验 | 内核 `mtp.gs` 已实现；存储交接需 SIGUSR1 打断阻塞读，未做 |
+| MTP 拷贝 / 存储交接 | ⬜ 待验 | 内核 `mtp.gs` 与 SIGUSR1 让出均已实现 |
 | 链接 | ramdisk 有 `system/bin/linker64` 与 `libc++.so` | 解开原厂 ramdisk |
 | 原厂 recovery 摘要 | SHA-256 `822b64fa7dd66f56f0e814fce499e52b61f9e7af69563620ffb81b35ed058bc4` | 本地文件 |
 
@@ -115,8 +115,11 @@
   不知道时按 `0xFFFFFFFF` 收到主机收尾。
 - `mtp.rc`：两个 function 都建，`sys.usb.mtp.ready` 时绑 `mtp.gs0`、
   `sys.usb.ffs.mtp.ready` 时绑 `ffs.mtp`。
-- 待真机：Windows 资源管理器能列出设备、拷入文件回读 SHA-256 一致；以及「MTP 服务期间
-  要回存储」时线程能否让出（社区用 SIGUSR1 打断阻塞读，本实现尚未做，先受 10 秒超时约束）。
+- 存储交接：内核的 `read()` 在内核里等主机、且忽略 `O_NONBLOCK`，所以 `offer()` 先给该线程发
+  `SIGUSR1`（处理器空转、不带 `SA_RESTART`），阻塞的读以 EINTR 结束，服务循环把电话的请求办完
+  再读下一条命令；`duration` 之内没让出就还是 10 秒超时报错。
+- 待真机：Windows 资源管理器能列出设备、拷入文件回读 SHA-256 一致；以及 MTP 服务期间
+  开始安装/备份时存储能让回来。
 - 不刷机期间的验证：用 configfs 手工建 `mtp.gs0` 并重绑 UDC 等效复现；
   ramdisk 里的正式路径记为「待一次刷机确认」。
 
@@ -178,10 +181,10 @@ skyward-pack recovery --stock <stock> \
   --mono-license resources\fonts\KirkMono-OFL.txt \
   --out target\begonia\skyward-begonia.img
   -> 67,108,864 B（正好一个分区）
-  -> page 2048；kernel 14,402,320；gzip ramdisk 36,066,216（解开 62,551,484）
+  -> page 2048；kernel 14,402,320；gzip ramdisk 36,066,336（解开 62,552,188）
   -> dtbo 88,269 @50,472,960；dtb 165,266；摘要校验通过
   -> AVBf footer，vbmeta @50,728,960（未签名，rollback 0，继承原厂）
-  -> 镜像 SHA-256 90b0c1d74c74bebb399b53d0eaf97dfc6358350e67dc867be0f1518a970af49b
+  -> 镜像 SHA-256 c025b8bd27ed45f327b46cb57c19416455627a7f373c96dbd889d08ca15cc61e
   -> ramdisk 内：system/bin/recovery 10,552,904；skyward/system-init 1,098,840；
      skyward/device.toml 6,149；MiSansVF.ttf 20,093,424；skyward-mtp.rc
 
@@ -193,7 +196,7 @@ skyward-pack recovery --stock <stock> \
      `skyward/system-init` 同理
   -> AVB：vbmeta 算法 NONE、rollback 0；HASH 描述符 name=recovery、算法 sha256、覆盖 50,728,960 字节；
      按描述符重算 sha256(salt+image) 与其中的摘要一致（bootloader 就是这样核的）
-  -> zip：`target/skyward-c9a95a9-begonia-V12.5.6.0.RGGCNXM.zip`（50,321,590 B）
+  -> zip：`target/skyward-begonia-V12.5.6.0.RGGCNXM.zip`（50,319,558 B）
 ```
 
 ## 5. 真机验证记录

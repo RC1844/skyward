@@ -36,6 +36,14 @@ impl Link {
         matches!(self, Link::Kernel(_))
     }
 
+    /// Say that this thread serves the function, so that the phone may wake
+    /// it out of the read it waits in.
+    pub fn serving_here(&self) {
+        if let Link::Kernel(p) = self {
+            p.serving_here();
+        }
+    }
+
     pub fn enabled(&self) -> bool {
         match self {
             Link::Ffs(p) => p.enabled(),

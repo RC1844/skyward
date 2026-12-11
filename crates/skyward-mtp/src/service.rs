@@ -93,6 +93,7 @@ impl Service {
             .name("mtp".into())
             .spawn(move || {
                 let mut port = port;
+                port.serving_here();
                 let served = serve(&mut port, responder, mail);
                 if let Err(e) = &served {
                     let _ = kmsg(&format!("mtp: file transfer stops: {e:#}"));
@@ -129,6 +130,11 @@ impl Service {
     pub fn offer(&self, storage: Option<Storage>) -> Result<()> {
         let (done, given) = mpsc::channel();
         self.stop.store(true, Ordering::Relaxed);
+        // A thread waiting in the kernel''s read is woken by a signal: the
+        // wake pipe alone does not end that read.
+        if self.kernel {
+            crate::kernel::Port::wake();
+        }
         self.send(Message::Offer(storage, done))?;
         given.recv_timeout(GIVE_BACK).map_err(|_| anyhow!("the MTP thread has not let go of the storage"))
     }
