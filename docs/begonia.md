@@ -19,11 +19,11 @@
 | D | 振动（vibrator sysfs 后端） | 🟡 代码完、待真机 | `crates/skyward/src/haptics.rs`；sysfs 语义已实测（§5） |
 | E | SD 卡（`Place::Card` + utf8 挂载） | ⬜ 未开始 | 内核 `CONFIG_NLS_UTF8=y` 已在真机确认 |
 | F | MTP（内核 `mtp.gs` 端口） | ⬜ 未开始 | 内核 `usb_f_mtp` 已加载，`/dev/mtp_usb` 待建 |
-| G | 非 A/B 与 MTK 分区（fstab 扫描、BCB、metadata 容错） | 🟡 部分 | `skyward-block/src/fstab.rs` 已按 `androidboot.hardware` 扫描 |
+| G | 非 A/B 与 MTK 分区（启动路径、fstab 扫描、BCB、metadata 容错） | 🟡 启动路径已通 | 提交 `b61eeeb`/`82056ad`；挂载页仍会报 not an A/B phone |
 | H | 密钥链与解密（keymaster 4.0 HIDL / fscrypt v1） | ⬜ stretch | 不在本轮验收内 |
 | I | `devices/begonia.toml` | ✅ 完成 | `cargo test -p skyward-config` 29 项通过 |
 | J | 镜像产物与静态校验 | ✅ 完成 | §4，`target/begonia/skyward-begonia.img` |
-| K | 真机验证（P3 清单，adb 推送不刷机） | ⬜ 进行中 | 见 §5 |
+| K | 真机验证（P3 清单，adb 推送不刷机） | ⬜ 阻塞 | adb 报 offline，需重启一次 recovery |
 | L | 文档 / CI / 按子系统提交 | 🟡 部分 | 本文；CI 放行无 `[stock]` 机型待做 |
 
 ## 2. 这台机的事实（每条注明出处）
@@ -191,8 +191,8 @@ skyward-pack recovery --stock <stock> \
 | MTP 拷贝 | ⬜ 待验 | 未实现 |
 | 解密 | ⬜ 不在本轮 | |
 
-> 2026-12-12 凌晨：真机在迭代中 adb 掉线（息屏后 CPU 挂起导致 adbd 失联），
-> 待点亮后继续。
+> 2026-12-12 凌晨：真机在迭代中 adb 掉线。点亮后仍报 `offline`，像是 adbd 卡住
+> （或 USB 功能切到了别处），需要整机重启一次（长按电源）才能继续。
 
 ## 6. 继承自社区的关键结论
 
