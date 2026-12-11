@@ -1,0 +1,276 @@
+//! The kernel's own MTP function. The vendor's kernel carries a gadget that
+//! moves an object's data itself, to and from a file the recovery names: only
+//! the commands and the answers go through this side, read from and written
+//! to the function's node, and the file's data is an ioctl on it.
+
+use crate::codes::container;
+use crate::dataset::{self, Header};
+use crate::usb::{Halt, Next};
+use anyhow::{Context, Result};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+
+/// Where the kernel makes the function's node once init has created it.
+pub const NODE: &str = "/dev/mtp_usb";
+
+/// The most a command container holds: twelve bytes of header and five
+/// parameters.
+const COMMAND_MAX: usize = dataset::HEADER + 5 * 4;
+
+/// The most a dataset container holds, as the responder takes them.
+const DATASET_MAX: usize = 512 * 1024;
+
+// The ioctls the kernel's function takes, from linux/usb/f_mtp.h: a
+// `mtp_file_range` by its address, and a `mtp_event`.
+const SEND_FILE_WITH_HEADER: libc::c_ulong = 0x4020_4D00;
+const RECEIVE_FILE: libc::c_ulong = 0x4020_4D02;
+const SEND_EVENT: libc::c_ulong = 0x4010_4D03;
+
+/// `struct mtp_file_range`: the file, where in it the data starts, how much
+/// of it there is, and the command and transaction the header sent before it
+/// names.
+#[repr(C)]
+#[derive(Default)]
+struct FileRange {
+    fd: libc::c_int,
+    _padding: libc::c_int,
+    offset: i64,
+    length: i64,
+    command: u16,
+    _padding2: u16,
+    transaction: u32,
+}
+
+/// `struct mtp_event`: an event's data and its length.
+#[repr(C)]
+struct Event {
+    length: usize,
+    data: *const u8,
+}
+
+/// Whether the phone has the kernel's own MTP function to serve: the node
+/// init makes when it creates the function, and makes no other way.
+pub fn available() -> bool {
+    std::path::Path::new(NODE).exists()
+}
+
+/// The kernel's MTP function, opened.
+pub struct Port {
+    node: File,
+}
+
+impl Port {
+    pub fn open() -> Result<Port> {
+        let node = OpenOptions::new().read(true).write(true).open(NODE).with_context(|| format!("open {NODE}"))?;
+        Ok(Port { node })
+    }
+
+    /// Whether the computer has configured the function. The kernel binds it
+    /// once init does, and its node is there only then.
+    pub fn enabled(&self) -> bool {
+        true
+    }
+
+    pub fn wait_enabled(&mut self) -> Result<bool> {
+        Ok(true)
+    }
+
+    /// Wait for a command, or for the phone to have something to ask.
+    pub fn command(&mut self, watch: Option<RawFd>) -> Result<Next, Halt> {
+        loop {
+            if !self.ready(watch)? {
+                return Ok(Next::Woken);
+            }
+            match self.container(COMMAND_MAX) {
+                Ok(Some(bytes)) => {
+                    if bytes.len() < dataset::HEADER {
+                        return Err(Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, format!("{} bytes came where a command starts", bytes.len()))));
+                    }
+                    return Ok(Next::Command(bytes));
+                }
+                Ok(None) => return Ok(Next::Woken),
+                Err(halt) => return Err(halt),
+            }
+        }
+    }
+
+    /// Whether the node has something to read, waiting on it and on the
+    /// phone's wake pipe; `false` for the phone, which is to be attended to.
+    fn ready(&self, watch: Option<RawFd>) -> Result<bool, Halt> {
+        let mut fds = [
+            libc::pollfd { fd: self.node.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: watch.unwrap_or(-1), events: libc::POLLIN, revents: 0 },
+        ];
+        loop {
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(Halt::Failed(e));
+            }
+            if fds[1].revents & libc::POLLIN != 0 {
+                return Ok(false);
+            }
+            if fds[0].revents & libc::POLLIN != 0 {
+                return Ok(true);
+            }
+            if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                return Err(Halt::Disconnected);
+            }
+        }
+    }
+
+    /// One container the computer sent, up to `most` bytes: nothing when a
+    /// read the phone interrupted came back empty.
+    fn container(&mut self, most: usize) -> Result<Option<Vec<u8>>, Halt> {
+        let mut head = [0u8; dataset::HEADER];
+        match self.exactly(&mut head) {
+            Ok(false) => return Ok(None),
+            Ok(true) => {}
+            Err(halt) => return Err(halt),
+        }
+        let header = Header::read(&head).ok_or_else(|| Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, "the header is no container")))?;
+        let length = header.length as usize;
+        if length < dataset::HEADER || length > most {
+            return Err(Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, format!("a container of {length} bytes is no command"))));
+        }
+        let mut bytes = head.to_vec();
+        bytes.resize(length, 0);
+        match self.exactly(&mut bytes[dataset::HEADER..]) {
+            Ok(true) => Ok(Some(bytes)),
+            Ok(false) => Ok(None),
+            Err(halt) => Err(halt),
+        }
+    }
+
+    /// Read `bytes` whole; `false` when a read the phone interrupted took
+    /// nothing, which leaves the container where it was to be read again.
+    fn exactly(&mut self, bytes: &mut [u8]) -> Result<bool, Halt> {
+        let mut at = 0;
+        while at < bytes.len() {
+            match self.node.read(&mut bytes[at..]) {
+                Ok(0) => return Err(Halt::Disconnected),
+                Ok(n) => at += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    if at == 0 {
+                        return Ok(false);
+                    }
+                }
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ESHUTDOWN | libc::ENODEV)) => return Err(Halt::Disconnected),
+                Err(e) => return Err(Halt::Failed(e)),
+            }
+        }
+        Ok(true)
+    }
+
+    /// Read the data the computer sends with a command, its header taken in
+    /// and dropped, `sink` given the payload as it comes.
+    pub fn receive(&mut self, stop: &mut dyn FnMut() -> bool, unbounded: bool, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<(u64, Option<io::Error>), Halt> {
+        if stop() {
+            return Err(Halt::Stopped);
+        }
+        let Some(bytes) = self.container(DATASET_MAX)? else { return Ok((0, None)) };
+        let header = Header::read(&bytes).ok_or_else(|| Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, "the data came without a header")))?;
+        if header.kind != container::DATA {
+            return Err(Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, "the data came as no data phase")));
+        }
+        let mut taken = 0u64;
+        let payload = &bytes[dataset::HEADER..];
+        if !unbounded && header.length == u32::MAX {
+            // The computer cut the length it gave to 32 bits: what came is
+            // all of it.
+        }
+        match sink(payload) {
+            Ok(()) => taken += payload.len() as u64,
+            Err(e) => return Ok((taken, Some(e))),
+        }
+        Ok((taken, None))
+    }
+
+    /// Take an object's contents from the computer, the kernel writing them
+    /// into `file` from `offset` as they come: `length` is how much, or
+    /// `None` where the computer did not say.
+    pub fn receive_file(&mut self, file: &File, offset: u64, length: Option<u64>) -> Result<u64, Halt> {
+        let range = FileRange {
+            fd: file.as_raw_fd(),
+            offset: offset as i64,
+            length: length.map_or(i64::from(u32::MAX), |n| n as i64),
+            command: 0,
+            transaction: 0,
+            ..Default::default()
+        };
+        if unsafe { libc::ioctl(self.node.as_raw_fd(), RECEIVE_FILE as _, &range) } < 0 {
+            let e = io::Error::last_os_error();
+            return Err(match e.raw_os_error() {
+                Some(libc::ESHUTDOWN | libc::ENODEV) => Halt::Disconnected,
+                Some(libc::ECANCELED) => Halt::Cancelled,
+                _ => Halt::Failed(e),
+            });
+        }
+        // What the kernel wrote is what the file holds now.
+        file.metadata().map(|m| m.len()).map_err(|e| Halt::Failed(e.into()))
+    }
+
+    pub fn send_data(&mut self, code: u16, transaction: u32, payload: &[u8], _stop: &mut dyn FnMut() -> bool) -> Result<(), Halt> {
+        let mut bytes = dataset::data_header(code, transaction, payload.len() as u64).to_vec();
+        bytes.extend_from_slice(payload);
+        self.write(&bytes)
+    }
+
+    pub fn send_response(&mut self, code: u16, transaction: u32, params: &[u32], _stop: &mut dyn FnMut() -> bool) -> Result<(), Halt> {
+        self.write(&dataset::short(container::RESPONSE, code, transaction, params))
+    }
+
+    /// Send an object's contents, the kernel reading them from `file` and
+    /// writing the header before them itself.
+    pub fn send_file(&mut self, code: u16, transaction: u32, file: &File, offset: u64, length: u64, _stop: &mut dyn FnMut() -> bool) -> Result<(), Halt> {
+        let range = FileRange {
+            fd: file.as_raw_fd(),
+            offset: offset as i64,
+            length: length as i64,
+            command: code,
+            transaction,
+            ..Default::default()
+        };
+        if unsafe { libc::ioctl(self.node.as_raw_fd(), SEND_FILE_WITH_HEADER as _, &range) } < 0 {
+            let e = io::Error::last_os_error();
+            return Err(match e.raw_os_error() {
+                Some(libc::ESHUTDOWN | libc::ENODEV) => Halt::Disconnected,
+                Some(libc::ECANCELED) => Halt::Cancelled,
+                _ => Halt::Failed(e),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn event(&mut self, code: u16, transaction: u32, param: u32) -> io::Result<()> {
+        let bytes: [u8; 16] = dataset::short(container::EVENT, code, transaction, &[param]).try_into().expect("an event with one parameter is sixteen bytes");
+        let event = Event { length: bytes.len(), data: bytes.as_ptr() };
+        if unsafe { libc::ioctl(self.node.as_raw_fd(), SEND_EVENT as _, &event) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn disconnected(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), Halt> {
+        let mut at = 0;
+        while at < bytes.len() {
+            match self.node.write(&bytes[at..]) {
+                Ok(0) => return Err(Halt::Disconnected),
+                Ok(n) => at += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ESHUTDOWN | libc::ENODEV | libc::EPIPE)) => return Err(Halt::Disconnected),
+                Err(e) => return Err(Halt::Failed(e)),
+            }
+        }
+        Ok(())
+    }
+}

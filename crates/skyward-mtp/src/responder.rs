@@ -181,7 +181,7 @@ pub enum Incoming {
     /// the object holds 4 GiB or more, and its contents run up to a short
     /// packet whatever length their header gives, as the stock system
     /// reads them: computers cut that length to 32 bits.
-    File { file: File, offset: u64, unbounded: bool },
+    File { file: File, offset: u64, unbounded: bool, length: Option<u64> },
     /// The operation is refused: what comes is read and dropped, and this
     /// answers it.
     Refused(Reply),
@@ -387,7 +387,12 @@ impl Responder {
             return Incoming::Refused(Reply::failed(response::NO_VALID_OBJECT_INFO, "SendObject came with no SendObjectInfo before it"));
         };
         match sending.file.take() {
-            Some(file) => Incoming::File { file, offset: 0, unbounded: sending.size == u32::MAX },
+            Some(file) => Incoming::File {
+                file,
+                offset: 0,
+                unbounded: sending.size == u32::MAX,
+                length: (sending.size != u32::MAX).then(|| u64::from(sending.size)),
+            },
             // A folder sends nothing, which is read as a dataset.
             None => Incoming::Dataset,
         }
@@ -403,7 +408,7 @@ impl Responder {
             return Incoming::Refused(Reply::failed(response::GENERAL_ERROR, format!("writing at {offset}, past the end at {}", edit.size)));
         }
         match edit.file.try_clone() {
-            Ok(file) => Incoming::File { file, offset, unbounded: false },
+            Ok(file) => Incoming::File { file, offset, unbounded: false, length: Some(edit.size.saturating_sub(offset)) },
             Err(e) => Incoming::Refused(Reply::failed(response::GENERAL_ERROR, e)),
         }
     }

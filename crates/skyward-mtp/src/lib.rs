@@ -9,6 +9,10 @@ pub mod store;
 pub mod time;
 
 #[cfg(target_os = "android")]
+mod kernel;
+#[cfg(target_os = "android")]
+mod link;
+#[cfg(target_os = "android")]
 mod service;
 #[cfg(target_os = "android")]
 mod usb;

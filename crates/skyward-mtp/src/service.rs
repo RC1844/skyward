@@ -5,14 +5,14 @@
 use crate::codes::{op, response};
 use crate::dataset::Command;
 use crate::responder::{Device, Incoming, Outgoing, Received, Reply, Responder, Storage, DATASET_MAX};
-use crate::usb::{Halt, Next, Port};
+use crate::link::Link;
+use crate::usb::{Halt, Next};
 use anyhow::{anyhow, ensure, Context, Result};
 use jiff::tz::TimeZone;
 use skyward_sys::kmsg;
 use skyward_sys::worker::{self, Teller, Told};
 use std::collections::VecDeque;
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -22,6 +22,10 @@ use std::time::Duration;
 /// What init waits for, beside adbd's own, before it binds the function:
 /// its descriptors are written.
 const READY: &str = "sys.usb.ffs.mtp.ready";
+
+/// What init waits for where the kernel's own function is served: the node
+/// opened, for it to bind mtp.gs0.
+const KERNEL_READY: &str = "sys.usb.mtp.ready";
 
 /// How long the phone waits for the thread to give a storage back.
 const GIVE_BACK: Duration = Duration::from_secs(10);
@@ -65,6 +69,9 @@ pub struct Service {
     messages: Teller<Message>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<()>>>,
+    /// Whether the kernel's own function is served, rather than one whose
+    /// descriptors the recovery writes.
+    kernel: bool,
 }
 
 impl Service {
@@ -72,11 +79,16 @@ impl Service {
     /// and the computer finds no storage until one is offered.
     pub fn start(device: Device, zone: TimeZone) -> Result<Service> {
         let (messages, asked) = worker::telling().context("make the MTP thread's wake pipe")?;
-        let port = Port::open(asked.fd())?;
+        let port = Link::open(asked.fd())?;
+        let kernel = port.is_kernel();
         let stop = Arc::new(AtomicBool::new(false));
         let responder = Responder::new(device, zone, stop.clone());
         let mail = Mailbox { asked, pending: VecDeque::new(), stop: stop.clone() };
-        skyward_sys::set_prop(READY, "1")?;
+        // The property init waits for, and binds the function on: the
+        // kernel's own function is bound where the node is opened, and one
+        // whose descriptors the recovery writes where they are written.
+        let ready = if port.is_kernel() { KERNEL_READY } else { READY };
+        skyward_sys::set_prop(ready, "1")?;
         let thread = thread::Builder::new()
             .name("mtp".into())
             .spawn(move || {
@@ -97,7 +109,7 @@ impl Service {
                 served
             })
             .context("start the MTP thread")?;
-        Ok(Service { messages, stop, thread: Some(thread) })
+        Ok(Service { messages, stop, thread: Some(thread), kernel })
     }
 
     /// Whether the thread still serves; one that failed says why once
@@ -138,7 +150,7 @@ impl Service {
         // A thread that has ended already says why when joined.
         let _ = self.send(Message::Stop);
         let served = thread.join().expect("the MTP thread does not panic");
-        skyward_sys::set_prop(READY, "0")?;
+        skyward_sys::set_prop(if self.kernel { KERNEL_READY } else { READY }, "0")?;
         served
     }
 }
@@ -160,7 +172,7 @@ enum Ended {
 
 /// The thread: wait for the computer, answer it while it stays, and do what
 /// the phone asks in between, until it asks the thread to stop.
-fn serve(port: &mut Port, mut r: Responder, mut mail: Mailbox) -> Result<()> {
+fn serve(port: &mut Link, mut r: Responder, mut mail: Mailbox) -> Result<()> {
     loop {
         if !port.enabled() && !port.wait_enabled()? {
             mail.collect();
@@ -181,7 +193,7 @@ fn serve(port: &mut Port, mut r: Responder, mut mail: Mailbox) -> Result<()> {
 }
 
 /// Do what the phone asked; whether it asked the thread to stop.
-fn attend(port: &mut Port, r: &mut Responder, mail: &mut Mailbox, transaction: u32) -> Result<bool> {
+fn attend(port: &mut Link, r: &mut Responder, mail: &mut Mailbox, transaction: u32) -> Result<bool> {
     while let Some(message) = mail.pending.pop_front() {
         match message {
             Message::Offer(storage, done) => {
@@ -203,7 +215,7 @@ fn attend(port: &mut Port, r: &mut Responder, mail: &mut Mailbox, transaction: u
 /// Answer the computer's commands until it lets the function go or the
 /// phone stops the thread. Changes other programs make to the folders the
 /// computer has read are told as they come.
-fn session(port: &mut Port, r: &mut Responder, mail: &mut Mailbox) -> Result<Ended> {
+fn session(port: &mut Link, r: &mut Responder, mail: &mut Mailbox) -> Result<Ended> {
     let mut transaction = 0;
     loop {
         let bytes = match port.command(r.fd()) {
@@ -252,7 +264,7 @@ fn session(port: &mut Port, r: &mut Responder, mail: &mut Mailbox) -> Result<End
 
 /// One transaction: the data that comes with the command, the answer and
 /// its data, and the response.
-fn answer(port: &mut Port, r: &mut Responder, mail: &mut Mailbox, cmd: &Command) -> Result<(), Halt> {
+fn answer(port: &mut Link, r: &mut Responder, mail: &mut Mailbox, cmd: &Command) -> Result<(), Halt> {
     let mut stop = || {
         mail.collect();
         mail.urgent()
@@ -273,17 +285,12 @@ fn answer(port: &mut Port, r: &mut Responder, mail: &mut Mailbox, cmd: &Command)
                 None => r.answer(cmd, Some(&data)),
             }
         }
-        Incoming::File { file, offset, unbounded } => {
-            let mut at = offset;
-            let came = port.receive(&mut stop, unbounded, &mut |piece| {
-                file.write_all_at(piece, at)?;
-                at += piece.len() as u64;
-                Ok(())
-            });
+        Incoming::File { file, offset, unbounded, length } => {
+            let came = port.receive_file(&file, offset, length, unbounded, &mut stop);
             drop(file);
             let outcome = match came {
-                Ok((_, n, None)) => Received::Done(n),
-                Ok((_, _, Some(e))) => Received::Failed(e),
+                Ok((n, None)) => Received::Done(n),
+                Ok((_, Some(e))) => Received::Failed(e),
                 Err(halt) => {
                     r.received(cmd, Received::Stopped);
                     return Err(halt);
