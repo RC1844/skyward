@@ -18,13 +18,13 @@
 | C | 触摸与唤醒 | ⬜ 待真机 | 内建 NVT 驱动直出，0.5.2 现成能力 |
 | D | 振动（vibrator sysfs 后端） | 🟡 代码完、待真机 | `crates/skyward/src/haptics.rs`；sysfs 语义已实测（§5） |
 | E | SD 卡（`Place::Card` + utf8 挂载） | 🟡 代码完、待真机 | 提交 `54132f1`/`b91a9e2`；内核 `CONFIG_NLS_UTF8=y` 已在真机确认 |
-| F | MTP（内核 `mtp.gs` 端口） | ⬜ 未开始 | 内核 `usb_f_mtp` 已加载，`/dev/mtp_usb` 待建 |
+| F | MTP（内核 `mtp.gs` 端口） | 🟡 代码完、待真机 | 提交 `048f8c9`；内核 `usb_f_mtp` 已加载，`/dev/mtp_usb` 待建 |
 | G | 非 A/B 与 MTK 分区（启动路径、fstab 扫描、BCB、metadata 容错） | 🟡 启动路径已通 | 提交 `b61eeeb`/`82056ad`；挂载页仍会报 not an A/B phone |
 | H | 密钥链与解密（keymaster 4.0 HIDL / fscrypt v1） | ⬜ stretch | 不在本轮验收内 |
 | I | `devices/begonia.toml` | ✅ 完成 | `cargo test -p skyward-config` 29 项通过 |
 | J | 镜像产物与静态校验 | ✅ 完成 | §4，`target/begonia/skyward-begonia.img` |
 | K | 真机验证（P3 清单，adb 推送不刷机） | ⬜ 阻塞 | adb 报 offline，需重启一次 recovery |
-| L | 文档 / CI / 按子系统提交 | 🟡 部分 | 本文；CI 放行无 `[stock]` 机型待做 |
+| L | 文档 / CI / 按子系统提交 | 🟡 大部分完成 | 提交 `a012b08`；README 双语表、DEVICE-CONFIG、NEW-DEVICE-PLAN、CI 放行无 `[stock]` 机型 |
 
 ## 2. 这台机的事实（每条注明出处）
 
@@ -45,7 +45,7 @@
 | 加密 | `/data` ext4 `fileencryption=aes-256-xts:aes-256-cts:v1`，无 `metadata_encryption` | 原厂 `recovery.fstab` |
 | TEE 节点 | `/dev/teei_client|config|fp` 已是 `system:system 0660` | `ls -lZ` |
 | fstab | `/vendor/etc/fstab.mt6785`（另有 `fstab.emmc`、`fstab.enableswap`） | `ls /vendor/etc` |
-| MTP | 内核模块 `usb_f_mtp` 已加载；gadget 现为 `ffs.adb, ffs.fastboot, ffs.mtp` | `adb` |
+| MTP 拷贝 / 存储交接 | ⬜ 待验 | 内核 `mtp.gs` 已实现；存储交接需 SIGUSR1 打断阻塞读，未做 |
 | 链接 | ramdisk 有 `system/bin/linker64` 与 `libc++.so` | 解开原厂 ramdisk |
 | 原厂 recovery 摘要 | SHA-256 `822b64fa7dd66f56f0e814fce499e52b61f9e7af69563620ffb81b35ed058bc4` | 本地文件 |
 
@@ -100,14 +100,23 @@
   `vfat` 用 `utf8`、`exfat/ntfs3` 用 `iocharset=utf8`），备份/删除时临时改为可写。
 - 待真机：中文名显示、从卡安装、备份到卡；以及「卡上 LFN 是否本来就坏了」的取证。
 
-### F. MTP（⬜）
+### F. MTP（🟡 代码完、待真机）
 
-- 社区结论：主机不会对 FunctionFS MTP 发数据阶段，应绑定内核自带的 `mtp.gs`
-  （即 `usb_f_mtp`）。做法：新增 `skyward-mtp` 的内核端口（`/dev/mtp_usb`，
-  `MTP_RECEIVE_FILE` / `MTP_SEND_FILE_WITH_HEADER` / `MTP_SEND_EVENT` 的 ioctl 按
-  UAPI 推导），`service.rs` 增加 `Port` 枚举，`mtp.rc` 两个功能都建、
-  按 `sys.usb.mtp.ready` / `sys.usb.ffs.mtp.ready` 分别绑定；并修
-  `SEND_OBJECT_INFO` 不在 `Incoming::Dataset` 的缺陷。
+- 社区结论：主机对 FunctionFS 的 MTP 只发 `SendObjectInfo`、从不开始数据阶段，
+  应改绑内核自带的 `mtp.gs`（`usb_f_mtp`）：驱动在内核里搬文件，用户空间只解析容器。
+- 新增 `crates/skyward-mtp/src/kernel.rs`：打开 `/dev/mtp_usb`，从节点读命令容器、
+  写数据容器与响应；文件数据走 ioctl（`MTP_SEND_FILE_WITH_HEADER` = `0x40204D00`、
+  `MTP_RECEIVE_FILE` = `0x40204D02`，`mtp_file_range` 32 字节；`MTP_SEND_EVENT` = `0x40104D03`，
+  `mtp_event` 16 字节），不需要把文件内容拷进用户空间。
+- 新增 `crates/skyward-mtp/src/link.rs`：把「内核自带的 function」与「自己写描述符的
+  functionfs」统一成一个 Link，服务层照旧只谈命令与数据；有 `/dev/mtp_usb` 走前者，
+  否则回退后者（内核没有 `f_mtp` 的机型不受影响）。
+- `responder` 的 `Incoming::File` 带上 `SendObjectInfo` 给的字节数，内核据此知道收多少，
+  不知道时按 `0xFFFFFFFF` 收到主机收尾。
+- `mtp.rc`：两个 function 都建，`sys.usb.mtp.ready` 时绑 `mtp.gs0`、
+  `sys.usb.ffs.mtp.ready` 时绑 `ffs.mtp`。
+- 待真机：Windows 资源管理器能列出设备、拷入文件回读 SHA-256 一致；以及「MTP 服务期间
+  要回存储」时线程能否让出（社区用 SIGUSR1 打断阻塞读，本实现尚未做，先受 10 秒超时约束）。
 - 不刷机期间的验证：用 configfs 手工建 `mtp.gs0` 并重绑 UDC 等效复现；
   ramdisk 里的正式路径记为「待一次刷机确认」。
 
@@ -169,9 +178,10 @@ skyward-pack recovery --stock <stock> \
   --mono-license resources\fonts\KirkMono-OFL.txt \
   --out target\begonia\skyward-begonia.img
   -> 67,108,864 B（正好一个分区）
-  -> page 2048；kernel 14,402,320；gzip ramdisk 36,050,549（解开 62,518,708）
-  -> dtbo 88,269 @50,456,576；dtb 165,266；摘要校验通过
-  -> AVBf footer，vbmeta @50,712,576（未签名，rollback 0，继承原厂）
+  -> page 2048；kernel 14,402,320；gzip ramdisk 36,066,388（解开 62,551,356）
+  -> dtbo 88,269 @50,472,960；dtb 165,266；摘要校验通过
+  -> AVBf footer，vbmeta @50,728,960（未签名，rollback 0，继承原厂）
+  -> 镜像 SHA-256 8e182c4297ccab6cda4b58becc8b297774de9eae4de105a1fcca498f3634bf2d
   -> ramdisk 内：system/bin/recovery 10,552,904；skyward/system-init 1,098,840；
      skyward/device.toml 6,149；MiSansVF.ttf 20,093,424；skyward-mtp.rc
 ```
@@ -197,8 +207,7 @@ skyward-pack recovery --stock <stock> \
 | MTP 拷贝 | ⬜ 待验 | 未实现 |
 | 解密 | ⬜ 不在本轮 | |
 
-> 2026-12-12 凌晨：真机在迭代中 adb 掉线。点亮后仍报 `offline`，像是 adbd 卡住
-> （或 USB 功能切到了别处），需要整机重启一次（长按电源）才能继续。
+> 2026-12-12 凌晨起：真机 `adb` 一直报 `offline`（USB 枚举在、adbd 不应答），需整机重启一次
 
 ## 6. 继承自社区的关键结论
 
