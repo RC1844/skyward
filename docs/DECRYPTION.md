@@ -1,0 +1,369 @@
+# Android 11–17 的解密链路
+
+> 本文讲的是 **Android 自己怎么加密、怎么解密 data 分区**，以及这条链路在
+> Android 11–17 上的变化。第 9 节才把它对到 Skyward 的实现。
+>
+> 事实来源：AOSP 官方文档（[文件级加密][aosp-fbe]、[元数据加密][aosp-meta]、
+> [硬件封装密钥][aosp-hw]、[Weaver][aosp-weaver]）、AOSP 源码
+> （`system/vold`、`LockSettingsService`、`SyntheticPasswordManager`），
+> 以及 Skyward 的 `crates/skyward-crypto`。
+
+[aosp-fbe]: https://source.android.google.cn/docs/security/features/encryption/file-based
+[aosp-meta]: https://source.android.google.cn/docs/security/features/encryption/metadata
+[aosp-hw]: https://source.android.google.cn/docs/security/features/encryption/hw-wrapped-keys
+[aosp-weaver]: https://source.android.google.cn/docs/security/features/authentication/weaver
+
+## 0. 先记住三件事
+
+1. **加密有三层，不是一层。** 元数据加密（整盘）→ FBE 的设备加密（DE）→
+   FBE 的凭据加密（CE）。前两层开机即开，第三层要用户凭据。
+2. **密钥不在设备里以明文存在。** 每一把磁盘上的密钥都被 Keystore 密钥
+   （在 TEE/SE 里）再用 AES-256-GCM 包一层；解开它要求"可信系统已启动"。
+3. **用户凭据不直接当密钥。** 凭据经 scrypt 拉伸后，去解开一把随机生成的
+   **合成密码（synthetic password）**，再由合成密码派生出 FBE 的 CE 密钥。
+
+## 1. 版本演进时间线
+
+| 版本 | 变化 | 对解密链路的意义 |
+| --- | --- | --- |
+| 9 | 引入**元数据加密**（可合并存储上强制） | 目录布局/文件大小/权限也被加密，需额外一层 dm |
+| 10 | 发布即 10+ 的设备**必须**用 FBE | FDE 退役 |
+| 10 | 元数据加密用 `dm-crypt`（供应商自己实现，内容被加密两次） | 老路径 |
+| **11** | 元数据加密**在内部存储上强制**；改用 **`dm-default-key`**（blk-crypto，不重复加密） | 新的 dm 目标与 dm 表格式 |
+| **11** | fscrypt **v2** 成为默认（按 `ro.product.first_api_level` 判定） | 密钥派生改用 HKDF-SHA512；密钥标识变成 16 字节 |
+| **11** | 引入**硬件封装密钥**（`wrappedkey_v0`） | 原始密钥不再进系统内存 |
+| 11 | `fileencryption` 新增 `flags` 参数（`v1`/`v2`/`inlinecrypt_optimized`/`emmc_optimized`/`wrappedkey_v0`） | 磁盘格式由此确定，**OTA 不可改** |
+| 11 | init 的 `mkdir` 支持 `encryption=<action>` | 目录用哪把密钥由 init 脚本声明 |
+| 14 | **AES-HCTR2** 成为有加速指令设备的首选文件名加密 | `aes-256-hctr2` |
+| 15 | 新增 `dusize_4k` flag（强制 4096 字节加密单元） | 大页 f2fs 设备 |
+| 17 | Weaver `warmUp()`（用户开始输入时预热安全硬件）；无 SE 也**强烈建议**实现 Weaver | 解锁延迟/体验 |
+| 任意 | 磁盘上的 `fileencryption` 格式**不能靠 OTA 改** | 换格式 = 清数据 |
+
+> 注意：`Android 11` 是分水岭。11 之前和之后的元数据加密实现（dm-crypt vs
+> dm-default-key）、FBE 策略版本（v1 vs v2）都不同，**不能混着读**。
+
+## 2. 密钥层级总览
+
+```
+硬件信任根（TEE / SE，受启动时验证保护）
+   │
+   ├── KeyMint/Keymaster 密钥（永不出安全世界）
+   │      ├─ 包住「存储密钥」：密钥目录里的 keymaster_key_blob
+   │      └─ 包住「Keystore 密钥」：包住每把 FBE 密钥
+   │
+存储密钥（storage key）
+   ├─ 元数据加密密钥 → dm-default-key → /data 块设备
+   └─ FBE class key（系统 DE / 用户 DE / 用户 CE）
+          └─ fscrypt 在核心里派生：key identifier + 文件名密钥 + 内容密钥
+```
+
+关键点：
+
+- **两套包裹是叠加的。** 用硬件封装密钥时，磁盘上的密钥被包两次：一次用
+  硬件的长期密钥（离开设备就解不开、重启也解不开），一次用 Android 标准的
+  Keystore 包裹（把"能不能解"绑定到启动时验证状态和用户凭据）。
+- **只有内部存储的 CE 密钥绑用户凭据**，其余 FBE 密钥只绑 Keystore（TEE）。
+  这就是"开机不问密码也能开 DE"的原因。
+
+## 3. 第一层：元数据加密（整盘）
+
+### 3.1 它解决什么
+
+FBE 只加密文件内容与文件名；**目录结构、文件大小、权限、时间戳**不在
+fscrypt 保护范围内。元数据加密用一个开机即可用的密钥把这些也加密。
+
+需要一块独立的 **metadata 分区**（建议 16 MB）存放保护该密钥的 Keymaster blob。
+
+### 3.2 配置长什么样
+
+```fstab
+# /metadata：放 keymaster blob
+/dev/block/bootdevice/by-name/metadata  /metadata  ext4  noatime,nosuid,nodev,discard  wait,check,formattable
+
+# /data：keydirectory 指过去，metadata_encryption 选算法
+/dev/block/by-name/userdata  /data  f2fs  noatime,nosuid,nodev,discard,inlinecrypt \
+  latemount,wait,check,fileencryption=aes-256-xts:aes-256-cts:inlinecrypt_optimized,\
+keydirectory=/metadata/vold/metadata_encryption,quota,formattable
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `keydirectory=` | 元数据密钥目录，默认 `/metadata/vold/metadata_encryption` |
+| `metadata_encryption=` | 算法，默认 `aes-256-xts`；可 `adiantum`；可加 `:wrappedkey_v0` |
+
+启动顺序（Android 11+）：`on early-fs: start vold` → `wait_for_keymaster` →
+`mount_all --late`。**vold 必须在挂 `/data` 之前起来**，这是元数据加密特有的。
+
+### 3.3 密钥目录与算法
+
+`<keydirectory>/key/` 里通常有：
+
+| 文件 | 作用 |
+| --- | --- |
+| `version` | 布局版本 |
+| `encrypted_key` | 真正的密钥，AES-GCM 密文（12 字节 nonce + 16 字节 tag） |
+| `keymaster_key_blob` | 包住密钥的 TEE blob |
+| `secdiscardable` | 参与 `APPLICATION_ID`；抹掉它就永远解不开 |
+| `stretching` | 只有很老的 Android 会写；见即拒绝 |
+
+算法映射（手机说法 → 内核说法）：
+
+| fstab / 属性 | dm 目标用的 cipher |
+| --- | --- |
+| `aes-256-xts` | `aes-xts-plain64` |
+| `adiantum` | `xchacha12,aes-adiantum-plain64` |
+
+成功时 dm 表长这样（AOSP 官方示例）：
+
+```
+userdata: 0-4194304: default-key, aes-xts-plain64 - 0 252:2 0 3 \
+          allow_discards sector_size:4096 iv_large_sectors
+```
+
+`dm-default-key` 的关键优势：它**不会**把文件内容加密两次（dm-crypt 时代会，
+因为 FBE 又加了一次）。
+
+## 4. 第二层：FBE
+
+### 4.1 存储类别（哪块数据用哪把钥匙）
+
+| 类别 | 是否要凭据 | 目录（内部存储） |
+| --- | --- | --- |
+| 未加密 | 否 | `/data/apex`(部分)、`/data/lost+found`、`/data/preloads`、`/data/unencrypted`，以及"子目录用别的钥匙"的那些目录（如 `/data/user`） |
+| 系统 DE | 否 | `/data/app`、`/data/misc`、`/data/system`、`/data/vendor` 等 |
+| **按启动**（per-boot） | 否（每次开机重新生成） | `/data/per_boot`；**厂商会加自己的**，如小米的 `/data/extm`（用 `per_boot_ref` 键） |
+| 用户 DE | 否 | `/data/misc_de/<u>`、`/data/system_de/<u>`、`/data/user_de/<u>`、`/data/vendor_de/<u>` |
+| **用户 CE** | **是** | `/data/data`(= `/data/user/0`)、`/data/media/<u>`、`/data/misc_ce/<u>`、`/data/system_ce/<u>`、`/data/user/<u>`、`/data/vendor_ce/<u>` |
+
+> 这就是为什么"没解锁也能读出 app 目录、但读不出照片和微信"。
+
+### 4.2 密钥存在哪
+
+| 密钥 | 存放位置 | 该位置自己属于哪类 |
+| --- | --- | --- |
+| 系统 DE | `/data/unencrypted` | 未加密 |
+| 用户 DE | `/data/misc/vold/user_keys/de/<u>` | 系统 DE |
+| **用户 CE** | `/data/misc/vold/user_keys/ce/<u>` | 系统 DE |
+
+注意 CE 密钥**存在 DE 里**——所以必须先开 DE，才谈得上开 CE。
+
+### 4.3 包裹方式（谁包住这些密钥）
+
+除内部存储的 CE 密钥外，每把 FBE 密钥都由**它自己的一把 Keystore 密钥**
+以 AES-256-GCM 加密（这把 Keystore 密钥在 TEE 里，不出安全世界）。
+`APPLICATION_ID` 用 `secdiscardable` 的 SHA-512——所以删掉
+`secdiscardable` 等于安全删除。
+
+内部存储的 **CE 密钥**再加一层：用**从合成密码派生**的 AES-256-GCM 密钥包住
+（见第 5 节）。
+
+### 4.4 fscrypt v1 vs v2
+
+| | v1 | v2 |
+| --- | --- | --- |
+| 引入 | 早 | Android 11 起默认（发布即 11+ 的设备） |
+| 加钥方式 | keyring（`add_key`），带 `fscrypt:`/`ext4:`/`f2fs:` 前缀 | ioctl `FS_IOC_ADD_ENCRYPTION_KEY` |
+| 密钥标识 | 由密钥内容派生的描述符 | 16 字节标识符 |
+| 实际加密密钥 | 直接用 | 用 **HKDF-SHA512** 从用户空间给的密钥派生 |
+| 状态 | **已废弃**，CDD 要求 11+ 设备仅 v2 | 现行 |
+
+配套 flags：
+
+| flag | 作用 |
+| --- | --- |
+| `inlinecrypt_optimized` | 内嵌加密硬件专用：每把 CE/DE 只派生**一个**内容密钥（而非每文件一个），IV 生成相应调整 |
+| `emmc_optimized` | 同上，另把 IV 限为 32 位（仅 JEDEC eMMC 5.2 硬件，UFS 禁用） |
+| `wrappedkey_v0` | 用硬件封装密钥（必须与 `inlinecrypt` 挂载选项及上面两者之一合用） |
+| `dusize_4k` | 强制 4096 字节加密单元（Android 15+，大页 f2fs） |
+
+## 5. 第三层：用户凭据 → 合成密码 → CE 密钥
+
+这是整条链路最深的地方，也是 Android 11–17 改动最多的地方。
+
+### 5.1 合成密码（SP）
+
+每个用户一把**随机生成、不可变、高熵**的合成密码，由 `LockSettingsService`
+（system_server）管理。它保护两样东西：用户的 CE 密钥、以及 Keystore 里
+的认证绑定密钥。
+
+凭据（PIN/图案/密码，统称 **LSKF**）不直接当密钥，而是：
+
+```
+LSKF ──scrypt(约 25 ms / 约 2 MiB)──► stretched LSKF
+```
+
+> scrypt 那一步本身**不提供多少安全性**（PIN 太短）。真正的保护来自
+> 后面的速率限制：SE（Weaver）或 TEE（Gatekeeper）强制。
+
+### 5.2 两条路：有 SE 用 Weaver，没 SE 用 Gatekeeper
+
+#### 路线 A：有安全元件 → Weaver
+
+> Weaver HAL 在 **Android 8.1** 引入，接管 Gatekeeper 的"LSKF 验证"职责；
+> Gatekeeper 仍负责签发 `HardwareAuthToken`。
+
+1. 把 stretched LSKF 映射成 SE 里某个**槽**的密钥（`weaverKey`）；
+   槽里存着高熵随机值（`weaverSecret`）。
+2. 合成密码被**加密两次**：
+   - 第一次：用「stretched LSKF + weaverSecret」派生的软件密钥；
+   - 第二次：用一把**不做认证绑定**的 Keystore 密钥。
+3. 猜错的表现是 Weaver 的**速率限制**（由 SE 的 TA 强制），
+   且 `read()` 在超时期间一律失败。
+
+Weaver 接口（固定大小槽数组）：
+
+| 方法 | 作用 |
+| --- | --- |
+| `getConfig()` | 槽数、密钥长度、值长度 |
+| `write(slot, key, value)` | 原子覆盖、旧数据永久不可恢复（安全删除） |
+| `read(slot, key)` | 仅当速率限制未生效**且** key 匹配时返回 value |
+| `warmUp()` | Android 17+，用户开始输入时预热硬件 |
+
+Weaver 取代 Gatekeeper 的原因（官方对比）：安全删除容易、为 SE 优化、
+错误码清晰、**改 LSKF 可原子完成**（Gatekeeper 路径下改锁屏中途失败可能丢数据）。
+
+#### 路线 B：没有 SE → Gatekeeper
+
+1. stretched LSKF 直接当 **Gatekeeper 密码**去 `verify()`。
+2. 合成密码同样加密两次：
+   - 第一次：用「stretched LSKF + `secdiscardable` 哈希」派生的软件密钥；
+   - 第二次：用一把**绑定到 Gatekeeper 注册**的 Keystore 密钥。
+3. 猜错的表现是 Gatekeeper 的**TEE 强制速率限制**。
+
+两条路的共同点：**最后一次解密必须拿到"凭据已验证"的凭证**——
+这就是 `HardwareAuthToken`（Skyward 里叫 Token/note），它要作为授权参数
+传给 KeyMint，否则 TEE 拒绝解密。
+
+### 5.3 改锁屏时发生了什么
+
+`LockSettingsService` 会删掉与旧 LSKF 绑定的所有信息。在有 Weaver 或
+可抗回滚的 Keystore 密钥的设备上，这是**安全删除**——旧凭据再也解不开旧数据。
+所以换代（如 PIN 改密码）不会留下后门。
+
+## 6. 解锁时序（一次开机到能用）
+
+```
+Bootloader（启动时验证通过）
+  │
+  ├─ init: early-fs → 起 vold
+  ├─ wait_for_keymaster（KeyMint 必须就绪）
+  ├─ vold: <keydirectory>/key → Keystore 解开存储密钥
+  │        → dm-default-key 建 userdata → 挂 /data
+  ├─ vold: 系统 DE key（/data/unencrypted）→ 加钥
+  │        → /data/app、/data/system 等可读
+  ├─ vold: 各用户 DE key（user_keys/de/<u>）→ 加钥
+  │
+  │   ── 到这里：Alarm、电话、无障碍可用；照片/微信不可读 ──
+  │
+  └─ 用户输入 LSKF
+        ├─ scrypt 拉伸
+        ├─ Weaver.read 或 Gatekeeper.verify → 得到凭证
+        ├─ 解双层包裹 → 合成密码
+        ├─ keystore2: 取 CE 密钥 blob → KeyMint 解密（带 HardwareAuthToken）
+        └─ CE key 加钥 → /data/user/<u>、/data/media/<u> 可读
+```
+
+## 7. 硬件封装密钥（Android 11+，`wrappedkey_v0`）
+
+传统上原始密钥必须进系统内存（内嵌加密引擎也要软件参与文件名加密等）。
+硬件封装密钥把这一点改掉：
+
+- **临时封装**：每次开机用随机密钥包一次。传给内核的都是这种形态——
+  内存里被偷走也没用，换个开机或换台机器都解不开。
+- **长期封装**：硬件内置唯一永久密钥包住，用来存在磁盘上（设备外永远解不开）。
+
+硬件必须提供两个接口：
+
+| 接口 | 作用 |
+| --- | --- |
+| `keyslot_program` | 派生 `inline_encryption_key` 并直接编程进内嵌加密引擎的密钥槽（内容加密不碰软件） |
+| `derive_sw_secret` | 返回 `sw_secret` 给软件，用于文件名加密、派生密钥标识等 |
+
+KDF 用 NIST SP 800-108 计数器模式 + AES-256-CMAC 作 PRF（与
+`vts_kernel_encryption_test` 一致才可测通）。
+
+KeyMint 侧：`TAG_STORAGE_KEY` + `convertStorageKeyToEphemeral`
+（Keymaster 时代叫 `exportKey`）。
+
+启用方式：`fileencryption=::inlinecrypt_optimized+wrappedkey_v0`、
+`metadata_encryption=:wrappedkey_v0`。**只能用于内部存储**，不能用于可合并存储。
+
+## 8. Android 11–17 差异对照（决定读到什么磁盘格式）
+
+| 项 | Android 11 | 12 | 13 | 14 | 15 | 16 | 17 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 元数据加密 | 内部存储**强制**，`dm-default-key` | 同 | 同 | 同 | 同 | 同 | 同 |
+| fscrypt 策略 | **v2 默认** | v2 | v2 | v2 | v2 | v2 | v2 |
+| 文件名加密 | `aes-256-cts` | 同 | 同 | **`aes-256-hctr2` 首选** | 同 | 同 | 同 |
+| 硬件封装密钥 | 引入 | 可 | 可 | 内核接口改为 `blk_crypto_profile` | 同 | 同 | 同 |
+| `dusize_4k` | — | — | — | — | **新增** | 可 | 可 |
+| Weaver | 有（SE 或 TEE） | 有 | 有（此后用 AIDL） | 有 | 有 | 有 | 有 + `warmUp()`，无 SE 也建议实现 |
+| KeyMint | 过渡期 | **KeyMaster 改名 KeyMint，AIDL** | 版本推进 | 版本推进 | 版本推进 | 版本推进 | 版本推进 |
+
+**必须记住的两条**：
+
+1. 版本新≠栈新。厂商可以把老 HAL（Keymaster HIDL、无 Weaver）带进很新的
+   Android 版本（Skyward 的 `dandelion` 是 Android 16，却只有 Keymaster 4.0
+   HIDL、没有 Weaver）。
+2. `fileencryption`/`metadata_encryption` 的取值是**磁盘格式**，一旦设备出厂
+   就固定，OTA 不会改。所以实际格式要看 fstab，不是看系统版本。
+
+## 9. 这条链路在 Skyward 里的对应
+
+| AOSP 概念 | Skyward 实现 |
+| --- | --- |
+| `/data` 的 fstab 条目、`metadata_encryption`/`fileencryption` | `encryption.rs`（`Encryption::of` / `whole` / `files`） |
+| `<keydirectory>/key/`、`version`/`encrypted_key`/`keymaster_key_blob`/`secdiscardable` | `keystore.rs`（`StoredKey::load`、`Unwrap::Hardware`/`Secret`） |
+| `APPLICATION_ID` = secdiscardable 哈希 | `keystore.rs::hash_with_prefix`（前缀 `Android secdiscardable SHA512`） |
+| `dm-default-key` 建 userdata | `encryption.rs::target` → `skyward_block::dm::create` |
+| `convertStorageKeyToEphemeral` | `keymint.rs::ephemeral_storage_key`（`CONVERT_STORAGE_KEY`，遇 `KEY_REQUIRES_UPGRADE` 先升级） |
+| fscrypt v2 加钥（`FS_IOC_ADD_ENCRYPTION_KEY`） | `fscrypt.rs::add_key`（`0xc0506617`，16 字节标识） |
+| `/data/unencrypted/{key,ref,mode}` | `data.rs::open_shared`（加钥后校验 `/data/unencrypted/ref`） |
+| 各用户 DE/CE 密钥目录 | `data.rs::open_users`、`open_user_files` |
+| LSKF → scrypt 拉伸 | `user.rs::Lock::stretched`（读 `.pwd`：类型 + 三个 log 参数 + salt + 注册值） |
+| 合成密码 blob（v3）+ SP800 派生 | `user.rs`（`LATEST = 3`、`BY_CREDENTIAL`、`file_secret`） |
+| Weaver 路径（`weaverKey`/`weaverSecret`） | `user.rs::weaver_key`/`weaver_protector_secret` + `weaver.rs`（`read(slot, key)`） |
+| Gatekeeper 路径（`verify` + `HardwareAuthToken`） | `gatekeeper.rs::verify`（`100000 + uid` 槽）→ `token.rs` |
+| `HardwareAuthToken` 传给 KeyMint | `keymint.rs::gcm_decrypt(..., note)` |
+| keystore2 数据库取 blob | `keystore2.rs`（`/data/misc/keystore/persistent.sqlite`） |
+| 当前 protector（`sp-handle`） | `locksettings.rs`（`/data/system/locksettings.db`） |
+
+Skyward 的原生栈是 AIDL（`keymint.IKeyMintDevice`、`weaver.IWeaver`、
+`gatekeeper.IGatekeeper`），另备 `gatekeeper@1.0::IGatekeeper` 的 HIDL 路径。
+**Keymaster HIDL 与 FBE v1 不在现有实现里**——这是 Android 11–13 老设备和
+MTK 机型的缺口。
+
+## 10. 对适配的含义（怎么用这份理解）
+
+### 10.1 先确定磁盘格式（四问）
+
+1. `metadata_encryption=` 有没有？
+2. `fileencryption=` 有没有？flags 是 `v1` 还是 `v2`？有 `wrappedkey_v0` 吗？
+3. `keydirectory=` 在哪个分区（`/metadata` 还是别处）？
+4. key 目录里有哪些文件（尤其有没有 `stretching`、`keymaster_key_blob`）？
+
+四种组合（都不开 / 只元数据 / 只 FBE / 两者）都要能开，别只测最常见的那种。
+
+### 10.2 再确定凭据通道
+
+- 有 Weaver：`/data/system_de/<u>/spblob/<id>.weaver` 存在；
+  需要 `weaver.IWeaver`（AIDL，Android 13 前可能只有 HIDL）。
+- 无 Weaver：`<id>.secdis` 存在；需要 `gatekeeper.IGatekeeper` + 速率限制。
+- 两者都可能需要 `HardwareAuthToken` 才能让 KeyMint 解 CE blob。
+
+### 10.3 常见失败点（与哪一层对应）
+
+| 现象 | 层 | 原因 |
+| --- | --- | --- |
+| dm 目标建不起来 | 元数据 | cipher 不认识 / 存储密钥解不开 / 硬件封装密钥但 KeyMint 不支持 |
+| `/data` 挂上但文件名是乱码 | FBE-DE | 系统 DE 密钥没加进去（`/data/unencrypted`） |
+| `/data/user/0` 全是 Base64 文件名 | FBE-CE | 正常的"未解锁"状态，不是故障 |
+| CE 解不开且报凭据相关 | 凭据 | 拉伸参数读错 / 用错了 Weaver 或 Gatekeeper 路径 / 缺 Token |
+| `INVALID_KEY_BLOB` | 容器 | blob 不是 TEE 原生的（如 keystore2 的 `pKMblob`），需走 `IKeystoreService` |
+| 改动锁屏后旧数据没了 | 设计 | 安全删除（Weaver/抗回滚 Keystore）是预期行为 |
+
+### 10.4 一个容易忽略的点
+
+**按启动（per-boot）类目录不进备份。** `/data/per_boot` 每次开机重新生成，
+厂商还会加自己的（小米 `/data/extm` 用 `per_boot_ref`）。它们的密钥从不加载，
+所以备份时读到就是 `ENOKEY`——这是 Skyward issue #103 的根因。
