@@ -229,7 +229,7 @@ skyward-pack recovery --stock <stock> \
 | 唤醒 | ✅（修复后） | 熄屏 90 s 后注入一次触摸，背光 0→205、画面恢复；电源键同样能点亮（注入 `KEY_POWER` 到 event1 已验证） |
 | 备份（boot set） | ✅ | `/mnt/card/Skyward/backups/20261212-154000`：boot 64 MiB `3726e14a…`、dtbo 32 MiB、vbmeta 8 MiB、recovery 64 MiB `ea0eb283…`（= 镜像 SHA-256），与分区实测一致 |
 | 备份（EFS/数据类） | ✅ | `20261212-154614`：nvram/nvdata/nvcfg/persist 压缩后共约 1.9 MB（原 230 MiB）；LZ4 解压后长度与 SHA-256 逐项对上（`706a240a…`/`63790460…`/`d512f0fb…`/`73c5ee7b…`） |
-| 恢复 | ⬜ | 尚未跑；可把上面同一份 boot set 原样恢复回去验证（内容与当前一致） |
+| 恢复 | ✅ | 从 `20261212-154000` 恢复 boot set：日志 `restored boot/dtbo/vbmeta/recovery`、`backup restored, all but []`；恢复后四个分区 SHA-256 与恢复前逐项一致（`3726e14a…`/`12686773…`/`ea87f1f7…`/`ea0eb283…`） |
 | 安装 | 🟡 | 从卡选中 zip 被安装器认下（`install: a zip with an install script`），走到确认前取消；未做真实安装 |
 
 > 踩坑：`/system/bin/recovery <子命令>` 会按 argv[0] 当成「启动 recovery 服务」，
