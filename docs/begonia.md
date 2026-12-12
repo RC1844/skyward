@@ -188,7 +188,11 @@ skyward-pack recovery --stock <stock> \
   -> ramdisk 内：system/bin/recovery 10,552,904；skyward/system-init 1,098,840；
      skyward/device.toml 6,149；MiSansVF.ttf 20,093,424；skyward-mtp.rc
 
-# 3) 静态复核（不刷机时能做到的最强验证）
+# 3) 别名软链（真机验证）
+  -> /system_installed -> /mnt/system（log: `system is also named at /system_installed`；`/system_installed/system/build.prop` 可读）
+  -> /sdcard -> /mnt/card（`ls /sdcard` 列出卡上的 Alarms/Android/DCIM…）
+
+# 4) 静态复核（不刷机时能做到的最强验证）
   -> ramdisk：原厂 898 条一条不少；只有 `prop.default` 与 `system/bin/recovery` 变了；
      新增 13 条（5 个命令软链、system-init、device.toml、三份字体相关、mtp.rc、task_profiles.json）
   -> 镜像里的 `skyward/device.toml` 与仓内 `devices/begonia.toml` 逐字节相同
