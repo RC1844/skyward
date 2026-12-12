@@ -215,7 +215,10 @@ impl Port {
                         return Ok(false);
                     }
                 }
-                Err(e) if matches!(e.raw_os_error(), Some(libc::ESHUTDOWN | libc::ENODEV)) => return Err(Halt::Disconnected),
+                // The kernel gives up a read when the function is taken down,`r`n                // which is the computer letting the function go, not a fault of`r`n                // this side: the containers are asked again once it is back.
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ESHUTDOWN | libc::ENODEV | libc::ECANCELED | libc::EIO)) => {
+                    return Err(Halt::Disconnected);
+                }
                 Err(e) => return Err(Halt::Failed(e)),
             }
         }
@@ -323,7 +326,9 @@ impl Port {
                 Ok(0) => return Err(Halt::Disconnected),
                 Ok(n) => at += n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if matches!(e.raw_os_error(), Some(libc::ESHUTDOWN | libc::ENODEV | libc::EPIPE)) => return Err(Halt::Disconnected),
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ESHUTDOWN | libc::ENODEV | libc::EPIPE | libc::ECANCELED | libc::EIO)) => {
+                    return Err(Halt::Disconnected);
+                }
                 Err(e) => return Err(Halt::Failed(e)),
             }
         }

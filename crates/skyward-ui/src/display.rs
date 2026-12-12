@@ -237,18 +237,24 @@ pub mod fb {
             let map = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0) };
             ensure!(map != libc::MAP_FAILED, "map {path}: {}", std::io::Error::last_os_error());
             let frames = (var.yres_virtual / var.yres).max(1);
-            // A pixel written red first of all is the canvas already; one
-            // written blue first of all is the canvas with the two swapped.
-            let swap = var.red.offset > var.blue.offset;
+            // The canvas holds red first of all. The panels of these kernels
+            // take the colour blue first whatever their bitfields say, which name
+            // the layout of the frame they are given rather than of what they scan
+            // out: written red first, a blue accent comes out orange. So a driver
+            // that puts red at the bottom bits is the one whose two are swapped
+            // here.
+            let swap = var.red.offset <= var.blue.offset;
             let summary = format!(
-                "{path}: {}x{} on {len} bytes, {stride} bytes a row, {} bits a pixel, {frames} frame{} of {}/{} rows, {} first",
+                "{path}: {}x{} on {len} bytes, {stride} bytes a row, {} bits a pixel, {frames} frame{} of {}/{} rows, {} first (red at {}, blue at {})",
                 var.xres,
                 var.yres,
                 var.bits_per_pixel,
                 if frames == 1 { "" } else { "s" },
                 var.yres,
                 var.yres_virtual,
-                if swap { "blue" } else { "red" }
+                if swap { "blue" } else { "red" },
+                var.red.offset,
+                var.blue.offset
             );
             eprintln!("framebuffer {summary}");
             Ok(FbSurface { file, map: map.cast(), len, w: var.xres, h: var.yres, stride, swap, power: Power::On, summary })
