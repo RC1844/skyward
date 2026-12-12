@@ -290,27 +290,12 @@ impl Port {
         Ok((initial as u64 + rest, None))
     }
 
-    /// The data phase of a command: its header, which the kernel writes in
-    /// front of the contents of a file, and the dataset as that file.
+    /// The data phase of a command: its header, and the dataset after it.
     pub fn send_data(&mut self, code: u16, transaction: u32, payload: &[u8], _stop: &mut dyn FnMut() -> bool) -> Result<(), Halt> {
-        // The kernel's function moves what a file holds and writes the header
-        // itself: the dataset waits in a file of memory for the moment.
-        let fd = unsafe { libc::memfd_create(c"mtp-dataset".as_ptr(), libc::MFD_CLOEXEC) };
-        if fd < 0 {
-            return Err(Halt::Failed(io::Error::last_os_error()));
-        }
-        let mut file = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
-        let written = file.write_all(payload);
-        if let Err(e) = written {
-            return Err(Halt::Failed(e));
-        }
-        let mut range = FileRange { fd: file.as_raw_fd(), offset: 0, length: payload.len() as i64, command: code, transaction };
-        // Safety: the structure and the file it names live for the call.
-        let r = unsafe { libc::ioctl(self.node.as_raw_fd(), SEND_FILE_WITH_HEADER, &mut range) };
-        if r < 0 {
-            return Err(Halt::Failed(io::Error::last_os_error()));
-        }
-        Ok(())
+        let mut bytes = Vec::with_capacity(dataset::HEADER + payload.len());
+        bytes.extend_from_slice(&dataset::data_header(code, transaction, payload.len() as u64));
+        bytes.extend_from_slice(payload);
+        self.whole(&bytes)
     }
 
     /// A response, which fits in a transfer.

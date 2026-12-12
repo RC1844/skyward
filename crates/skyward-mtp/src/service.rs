@@ -3,7 +3,8 @@
 //! phone asks of the thread meanwhile.
 
 use crate::codes::{op, response};
-use crate::dataset;
+use crate::codes::container;
+use crate::dataset::{self, Header};
 use crate::dataset::Command;
 use crate::responder::{Device, Incoming, Outgoing, Received, Reply, Responder, Storage, DATASET_MAX};
 use crate::link::Link;
@@ -237,44 +238,60 @@ fn attend(port: &mut Link, r: &mut Responder, mail: &mut Mailbox, transaction: u
 /// computer has read are told as they come.
 fn session(port: &mut Link, r: &mut Responder, mail: &mut Mailbox) -> Result<Ended> {
     let mut transaction = 0;
+    // What a transfer carried after the command it was taken for: another
+    // command, where the computer sent two in one, which is answered before
+    // the next read.
+    let mut left: Vec<u8> = Vec::new();
     loop {
-        let bytes = match port.command(r.fd()) {
-            Ok(Next::Command(bytes)) => bytes,
-            Ok(Next::Changed) => {
-                for e in r.changes() {
-                    port.event(e.code, transaction, e.param)?;
+        let bytes = if left.is_empty() {
+            match port.command(r.fd()) {
+                Ok(Next::Command(bytes)) => bytes,
+                Ok(Next::Changed) => {
+                    for e in r.changes() {
+                        port.event(e.code, transaction, e.param)?;
+                    }
+                    continue;
                 }
-                continue;
-            }
-            Ok(Next::Woken) => {
-                mail.collect();
-                if attend(port, r, mail, transaction)? {
-                    return Ok(Ended::Stop);
+                Ok(Next::Woken) => {
+                    mail.collect();
+                    if attend(port, r, mail, transaction)? {
+                        return Ok(Ended::Stop);
+                    }
+                    continue;
                 }
-                continue;
+                Err(Halt::Disconnected) => return Ok(Ended::Disconnected),
+                // A read the bus broke off is started again.
+                Err(Halt::Aborted(e)) => {
+                    kmsg(&format!("mtp: reading a command broke off: {e}"))?;
+                    continue;
+                }
+                Err(Halt::Failed(e)) => return Err(e).context("read a command"),
+                Err(halt @ (Halt::Cancelled | Halt::Stopped)) => unreachable!("waiting for a command is no transaction to end: {halt:?}"),
             }
-            Err(Halt::Disconnected) => return Ok(Ended::Disconnected),
-            // A read the bus broke off is started again.
-            Err(Halt::Aborted(e)) => {
-                kmsg(&format!("mtp: reading a command broke off: {e}"))?;
-                continue;
-            }
-            Err(Halt::Failed(e)) => return Err(e).context("read a command"),
-            Err(halt @ (Halt::Cancelled | Halt::Stopped)) => unreachable!("waiting for a command is no transaction to end: {halt:?}"),
+        } else {
+            std::mem::take(&mut left)
         };
         let Some(cmd) = Command::read(&bytes) else {
             kmsg(&format!("mtp: {} bytes came that are no command", bytes.len()))?;
             continue;
         };
 
-        // The data of a transaction may start in the transfer its command came
-        // in: what follows the command's parameters is the start of it.
+        // What follows a command in its transfer is either the start of the
+        // data it brings, or the next command the computer sent in the same
+        // breath: a command is answered next, and a data phase is what the
+        // answer reads.
         let at = dataset::HEADER + 4 * cmd.params.len();
         let tail = bytes.get(at..).unwrap_or_default();
-        if !tail.is_empty() {
+        if let Some(header) = Header::read(tail) {
+            if header.kind == container::COMMAND {
+                left = tail.to_vec();
+            } else {
+                port.set_pending(tail);
+            }
+        } else if !tail.is_empty() {
             port.set_pending(tail);
         }
-        let _ = kmsg(&format!("mtp: {:#06x} with {} params in {} bytes", cmd.code, cmd.params.len(), bytes.len()));
+        let _ = kmsg(&format!("mtp: {:#06x} with {:?} in {} bytes", cmd.code, cmd.params, bytes.len()));
         transaction = cmd.transaction;
         match answer(port, r, mail, &cmd) {
             Ok(()) => {}

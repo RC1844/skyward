@@ -121,6 +121,11 @@
 - **待验**：拷入 `SendObjectInfo`/`SendObject` 与拷出 `GetObject`（本轮协议刚对齐社区，
   下一步就是这两条），以及 MTP 服务期间开始安装/备份时存储能让回来。
 - 踩坑记录：启动流程里重复调 `file_transfer(true)` 会命中 `unreachable!`，服务崩溃循环
+- **本轮卡点（2026-12-13 01:2x）**：Windows 在 `GetObjectPropsSupported (0x9801)` 连问 9 个格式后**不再发任何命令**，
+  12 秒后让出 function；其后从未出现 `GetStorageIDs (0x1004)`/`GetObjectHandles (0x1007)`。
+  已排除：属性列表内容（空列表同样卡）、应答码（回 `OPERATION_NOT_SUPPORTED` 同样卡）、数据集走 ioctl（反而发不出去）。
+  已确认可用：`OpenSession`/`GetDeviceInfo`（393 字节）`/SetDevicePropValue`（读到 107 字节数据）`/GetDevicePropDesc (0x1014)`。
+  下一步方向：抓一次 Windows 侧 WPD 的 MTP 报文（USB 抓包或 ETW），或对照 AOSP `MtpServer` 在 props burst 之后期待的交互。
   → init 重启整机；改完先 `setprop ctl.stop recovery` 后手动跑二进制看 stderr 再部署。
 
 
