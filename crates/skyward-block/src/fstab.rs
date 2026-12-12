@@ -146,18 +146,25 @@ pub fn device(entry: &Entry) -> Result<String> {
     anyhow::bail!("neither {path} nor {} is here", by_name.display())
 }
 
+/// Where a partition is mounted: the mount point the phone's own table
+/// gives it, unless the recovery itself stands there, as it does in
+/// `/system`, whose ramdisk holds the recovery and the programs it runs;
+/// such a partition is mounted beside it.
+pub fn mount_point(entry: &Entry) -> PathBuf {
+    const OURS: [&str; 2] = ["/", "/system"];
+    let point = Path::new(&entry.mount_point);
+    if !OURS.iter().any(|own| point == Path::new(own)) {
+        return point.to_path_buf();
+    }
+    Path::new("/mnt").join(point.strip_prefix("/").unwrap_or(point))
+}
+
 /// Mount the partition `name` where and as the phone's own table mounts
 /// it, and say where. Whatever shows there already, as what an earlier run
 /// of the recovery service mounted does, is taken as it is.
 pub fn mount(name: &str) -> Result<PathBuf> {
     let entry = partition(name)?.with_context(|| format!("the phone's own table does not mount {name}"))?;
-    // The installed system's partition is mounted beside the recovery
-    // rather than over it: /system holds the recovery itself, which runs
-    // from the ramdisk the kernel unpacked.
-    let at = match name {
-        "system" => PathBuf::from("/mnt/system"),
-        _ => PathBuf::from(&entry.mount_point),
-    };
+    let at = mount_point(&entry);
     if crate::mount::is_mount_point(&at)? {
         return Ok(at);
     }
@@ -230,5 +237,16 @@ mod tests {
         let mut names = vec!["fstab.mt6785".to_string()];
         by_hardware(&mut names, None);
         assert_eq!(names, ["fstab.mt6785"]);
+    }
+
+
+    #[test]
+    fn a_partition_goes_where_the_table_puts_it_except_where_the_recovery_stands() {
+        let table = entries(
+            "/dev/block/bootdevice/by-name/vendor /vendor ext4 ro wait\n\
+             /dev/block/bootdevice/by-name/system /system ext4 ro wait\n",
+        );
+        assert_eq!(mount_point(&table[0]), PathBuf::from("/vendor"));
+        assert_eq!(mount_point(&table[1]), PathBuf::from("/mnt/system"), "the recovery runs from /system");
     }
 }

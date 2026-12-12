@@ -132,7 +132,7 @@ recovery 里长跑的手机自带程序（触摸处理、CPU 调频脚本、密�
 | 段 | 字段 | 含义 |
 | --- | --- | --- |
 | `[firmware]` | `partition` | 装 modem 固件的分区（如 `modem`），按手机自己的表挂载 |
-| `[partitions]` | `mounted` | 手机自己会挂、但原厂 recovery 不挂的分区（如 `persist`） |
+| `[partitions]` | `mounted` | 手机自己会挂、但原厂 recovery 不挂的分区（如 `persist`）；挂载点以手机 fstab 为准，只有 fstab 指向 recovery 自己的 `/` 或 `/system` 时改挂 `/mnt/<名>` |
 
 ## 9. `[haptics]`
 
