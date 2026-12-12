@@ -152,9 +152,22 @@ impl Service {
         self.stop.store(true, Ordering::Relaxed);
         // A thread that has ended already says why when joined.
         let _ = self.send(Message::Stop);
-        let served = thread.join().expect("the MTP thread does not panic");
+        // A thread a computer has left waiting in the kernel cannot be taken
+        // back, and the pages must not wait on it: it is joined on a thread of
+        // its own, and left where it is when it does not come back.
+        let (done, told) = mpsc::channel();
+        std::thread::Builder::new().name("mtp-join".into()).spawn(move || {
+            let served = thread.join().expect("the MTP thread does not panic");
+            let _ = done.send(served);
+        })?;
         skyward_sys::set_prop(if self.kernel { KERNEL_READY } else { READY }, "0")?;
-        served
+        match told.recv_timeout(GIVE_BACK) {
+            Ok(served) => served,
+            Err(_) => {
+                let _ = kmsg("mtp: the thread has not come back, and is left to the port");
+                Ok(())
+            }
+        }
     }
 }
 

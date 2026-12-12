@@ -306,9 +306,37 @@ impl Port {
         Ok(())
     }
 
-    /// Send `bytes` whole.
+    /// Send `bytes` whole, waiting on the node with the phone's wake beside
+    /// it: a computer that has stopped reading is not waited on for ever.
     fn whole(&mut self, bytes: &[u8]) -> Result<(), Halt> {
-        (&self.node).write_all(bytes).map_err(halt)
+        let mut at = 0;
+        while at < bytes.len() {
+            let mut fds = [
+                libc::pollfd { fd: self.node.as_raw_fd(), events: libc::POLLOUT, revents: 0 },
+                libc::pollfd { fd: self.wake, events: libc::POLLIN, revents: 0 },
+            ];
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(Halt::Failed(e));
+            }
+            if fds[1].revents != 0 {
+                // The phone wants its storage back: what was to be sent is
+                // not sent, and the session ends where it is.
+                return Err(Halt::Stopped);
+            }
+            match (&self.node).write(&bytes[at..]) {
+                Ok(0) => return Err(Halt::Disconnected),
+                Ok(n) => at += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(halt(e)),
+            }
+        }
+        Ok(())
     }
 
     /// Tell the computer `code` about `param`, once it polls.
