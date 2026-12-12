@@ -371,12 +371,7 @@ impl Responder {
             self.sending = None;
         }
         match cmd.code {
-            op::SEND_OBJECT_INFO => Incoming::Dataset,
-            // The values these carry come as a data phase of their own, and
-            // the kernel's function on a MediaTek phone does not hand one
-            // over: the reply is given without it, and whatever follows is
-            // let go where a command was due.
-            op::SET_DEVICE_PROP_VALUE | op::SET_OBJECT_PROP_VALUE => Incoming::None,
+            op::SEND_OBJECT_INFO | op::SET_OBJECT_PROP_VALUE | op::SET_DEVICE_PROP_VALUE => Incoming::Dataset,
             op::SET_OBJECT_REFERENCES => Incoming::Refused(Reply::code(response::OPERATION_NOT_SUPPORTED)),
             op::SEND_OBJECT => self.object_sink(),
             op::SEND_PARTIAL_OBJECT => self.partial_sink(cmd),
