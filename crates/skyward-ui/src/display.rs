@@ -113,20 +113,10 @@ pub mod fb {
     use std::fs::{File, OpenOptions};
     use std::os::fd::AsRawFd;
 
-    /// FBIOGET_VSCREENINFO, FBIOGET_FSCREENINFO, FBIOPAN_DISPLAY and
-    /// FBIOBLANK, from linux/fb.h. The first three take a struct by its
-    /// address, the last takes its value.
+    /// FBIOGET_VSCREENINFO and FBIOGET_FSCREENINFO, from linux/fb.h, which
+    /// take a struct by its address.
     const GET_VSCREENINFO: libc::c_ulong = 0x4600;
     const GET_FSCREENINFO: libc::c_ulong = 0x4602;
-    const BLANK: libc::c_ulong = 0x4611;
-
-    // The values fb_blank takes (linux/fb.h).
-    /// The display shows what it is given.
-    const FB_BLANK_UNBLANK: libc::c_int = 0;
-    /// The display is blanked while its controller keeps the sync.
-    const FB_BLANK_NORMAL: libc::c_int = 1;
-    /// The display and its controller are off until a frame comes.
-    const FB_BLANK_POWERDOWN: libc::c_int = 4;
 
     /// How the display stands, as this side of it last asked.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -273,22 +263,19 @@ pub mod fb {
         }
 
         /// Let the display rest without cutting it: blanked, its controller
-        /// still in step, so the next frame is on the panel at once.
         pub fn rest(&mut self) -> Result<()> {
-            if self.power != Power::On {
-                return Ok(());
+            // The panel's own path goes to sleep with the framebuffer blanked,
+            // and nothing on this side brings it back until the phone is
+            // started again: the backlight at 0 is what a rest is here.
+            if self.power == Power::On {
+                self.power = Power::Resting;
             }
-            blank(self.file.as_raw_fd(), FB_BLANK_NORMAL).context("rest the display")?;
-            self.power = Power::Resting;
             Ok(())
         }
 
-        /// Turn the display off; the next frame turns it on again.
+        /// Turn the display off; the next frame turns it on again, in as
+        /// much as the frame in memory is what the panel scans out.
         pub fn turn_off(&mut self) -> Result<()> {
-            if self.power == Power::Off {
-                return Ok(());
-            }
-            blank(self.file.as_raw_fd(), FB_BLANK_POWERDOWN).context("turn the display off")?;
             self.power = Power::Off;
             Ok(())
         }
@@ -299,12 +286,9 @@ pub mod fb {
             Ok(())
         }
 
-        fn light(&mut self) -> Result<()> {
-            blank(self.file.as_raw_fd(), FB_BLANK_UNBLANK).context("light the display")?;
+        fn light(&mut self) {
             self.power = Power::On;
-            Ok(())
         }
-
 
         /// The row the panel's window starts on, as the driver has it: these
         /// kernels take no new window from this side, and a frame written
@@ -333,9 +317,7 @@ pub mod fb {
             if (canvas.w, canvas.h) != (self.w, self.h) {
                 return Err(anyhow!("a {}x{} frame is not the {}x{} the display shows", canvas.w, canvas.h, self.w, self.h));
             }
-            if self.power != Power::On {
-                self.light()?;
-            }
+            self.light();
             let width = self.w as usize * 4;
             let top = self.shown_row()? as usize;
             for y in 0..self.h as usize {
@@ -367,14 +349,6 @@ pub mod fb {
     /// queries take their structs.
     fn ioctl<T>(fd: libc::c_int, request: libc::c_ulong, arg: &mut T) -> std::io::Result<()> {
         if unsafe { libc::ioctl(fd, request as _, arg as *mut T) } < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
-    /// The blank `mode` ioctl, which takes its value.
-    fn blank(fd: libc::c_int, mode: libc::c_int) -> std::io::Result<()> {
-        if unsafe { libc::ioctl(fd, BLANK as _, mode) } < 0 {
             return Err(std::io::Error::last_os_error());
         }
         Ok(())
