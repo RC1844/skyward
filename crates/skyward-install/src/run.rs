@@ -840,7 +840,11 @@ fn flash_image(ctx: &mut Context, image: &Image, file_name: Option<&str>) -> Res
         Place::Single => {
             ensure!(slots.is_empty(), "{partition} is in no slot, and was sent to {slots:?}");
             let device = dir.join(&partition);
-            image::check_super(&mut image::Expanded::new(&mut file, layout), skyward_block::size_bytes(&device)?)?;
+            // Only an image of super carries its geometry in a header: a boot
+            // or a recovery image goes into its partition as it is.
+            if image.kind == ImageKind::Super {
+                image::check_super(&mut image::Expanded::new(&mut file, layout), skyward_block::size_bytes(&device)?)?;
+            }
             detach_once(ctx)?;
             write_image(ctx, &mut file, layout, &[device], false)?;
         }
