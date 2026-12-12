@@ -139,7 +139,13 @@ mod sys {
     pub fn metadata() -> Result<()> {
         let at = Path::new(METADATA);
         if !skyward_block::mount::is_mount_point(at)? {
-            skyward_block::mount::mount_ro(&by_name().join("metadata"), at)?;
+            let device = by_name().join("metadata");
+            // A phone without a metadata partition keeps no state of a second
+            // system: there is nothing there to read, and nothing to fail on.
+            if !device.exists() {
+                return Ok(());
+            }
+            skyward_block::mount::mount_ro(&device, at)?;
         }
         Ok(())
     }

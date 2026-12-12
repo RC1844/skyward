@@ -71,7 +71,13 @@ fn with_metadata<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     if mount::is_mount_point(at)? {
         return work();
     }
-    mount::mount_ro(&Path::new(skyward_block::BY_NAME).join("metadata"), at)?;
+    let device = Path::new(skyward_block::BY_NAME).join("metadata");
+    // A phone without a metadata partition keeps no settings: the pages
+    // start as they do on a phone that has never kept any.
+    if !device.exists() {
+        return work();
+    }
+    mount::mount_ro(&device, at)?;
     let done = work();
     mount::umount(at)?;
     done
