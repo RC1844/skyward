@@ -18,7 +18,7 @@
 | C | 触摸与唤醒 | ⬜ 待真机 | 内建 NVT 驱动直出，0.5.2 现成能力 |
 | D | 振动（vibrator sysfs 后端） | 🟡 代码完、待真机 | `crates/skyward/src/haptics.rs`；sysfs 语义已实测（§5） |
 | E | SD 卡（`Place::Card` + utf8 挂载） | 🟡 挂载与中文已验 | 提交 `54132f1`/`b91a9e2`；`/mnt/card` 列出 `.八字`、`文档` |
-| F | MTP（内核 `mtp.gs` 端口） | 🟡 代码完、待真机 | 提交 `048f8c9`；内核 `usb_f_mtp` 已加载，`/dev/mtp_usb` 待建 |
+| F | MTP（内核 `mtp.gs` 端口） | ✅ 真机验证 | 可读可写：Windows「此电脑」列出卡上目录（含中文名），`SendObject` 写入 1 MB 文件后 SHA-256 与源文件一致；见 §3.F |
 | G | 非 A/B 与 MTK 分区（启动路径、fstab 扫描、BCB、metadata 容错） | 🟡 启动路径已通 | 提交 `b61eeeb`/`82056ad`；挂载页仍会报 not an A/B phone |
 | H | 密钥链与解密（keymaster 4.0 HIDL / fscrypt v1） | ⬜ stretch | 不在本轮验收内 |
 | I | `devices/begonia.toml` | ✅ 完成 | `cargo test -p skyward-config` 29 项通过 |
@@ -45,7 +45,7 @@
 | 加密 | `/data` ext4 `fileencryption=aes-256-xts:aes-256-cts:v1`，无 `metadata_encryption` | 原厂 `recovery.fstab` |
 | TEE 节点 | `/dev/teei_client|config|fp` 已是 `system:system 0660` | `ls -lZ` |
 | fstab | `/vendor/etc/fstab.mt6785`（另有 `fstab.emmc`、`fstab.enableswap`） | `ls /vendor/etc` |
-| MTP 拷贝 / 存储交接 | ⬜ 待验 | 内核 `mtp.gs` 与 SIGUSR1 让出均已实现 |
+| MTP 拷贝 / 存储交接 | ✅ 已验 | 拷入 1 MB 文件哈希一致（`68363f11…`）；存储交接（SIGUSR1）后 MTP 仍持续服务 |
 | 链接 | ramdisk 有 `system/bin/linker64` 与 `libc++.so` | 解开原厂 ramdisk |
 | 原厂 recovery 摘要 | SHA-256 `822b64fa7dd66f56f0e814fce499e52b61f9e7af69563620ffb81b35ed058bc4` | 本地文件 |
 
@@ -219,12 +219,12 @@ skyward-pack recovery --stock <stock> \
 | SD 卡挂载 | ✅ | `card mmcblk0p1 shown at /mnt/card as vfat` |
 | SD 卡中文名 | ✅ | `ls /mnt/card` 直接列出 `.八字`、`文档`、`AOA - 심쿵해 (怦然心动 )` |
 | 卡在重进服务后仍在 | ✅ | `card is shown still at /mnt/card`（不再 EBUSY） |
-| MTP | 🟡 | 内核 function 被绑定过；但 `offer_storage` 要求 /data 已打开，而解密未做 → 没有可提供的存储；另 MTP 线程遇到 ECANCELED 会退出 |
+| MTP | ✅ | 内核 function 绑定、会话、设备信息、存储列表、目录列举、文件写入全部在真机走通（2026-12-13 02:0x） |
 | 触摸 | ✅ | 向 `/dev/input/event2` 注入一次按下/抬起（`sendevent`），页面随即切换（帧差 53,717/104,986 采样） |
 | 振动 | ✅ | `/tmp/skyward haptic --position 0.8` → “played the click at 0.811 of the full strength, 30 ms long”；`brightness` 1659 = 0.811×2047，`activate` 由驱动自行回 0 |
 | 通道顺序 | ✅（修复后） | 先按红在低字节写：蓝色强调 `#3482FF` 出来是橙色 `#ff8234`；驱动报 red@0/blue@16 但面板按蓝先扫，改成蓝先写后强调色完全对 |
 | MTP 切换 | ✅（修复后） | 切 `mtp,adb` 后 adb 会掉：stock 的 init 只为 `sys.usb.config=adb` 起 adbd，切走时没停，端点随旧 function 失效；改为 none 时 `stop adbd`、绑定时再起 |
-| MTP 存储 | 🟡 代码就绪 | /data 未打开时提供 `/mnt/card`，打开后切回内部存储（`daf2b49`） |
+| MTP 存储 | ✅ | 提供卡时 `remount_writable(true)`，收回时恢复只读；vfat 无属主不再拒绝建文件 |
 | 黑屏根因 | ✅ 已定位并修复 | `FBIOBLANK(POWERDOWN)` 把 MTK primary display 置 `State=Sleep`，之后 `UNBLANK` 不恢复 → 背光亮、内容全黑；`/proc/mtkfb` 可读 `State`；改为 fbdev 永不 blank（`fc94eb0`） |
 | 熄屏/唤醒 | ✅（修复后） | 电源键关屏：背光 0、`State=Alive`；再按一次：背光 205、画面完整保留（白卡带 396-830 / 864-1628 / 1662-2274） |
 | 唤醒 | ✅（修复后） | 熄屏 90 s 后注入一次触摸，背光 0→205、画面恢复；电源键同样能点亮（注入 `KEY_POWER` 到 event1 已验证） |
