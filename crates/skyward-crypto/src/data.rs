@@ -163,6 +163,11 @@ pub fn reach_unmounted(keys: Option<&KeyMint>) -> Result<Reached> {
 /// Show the owner's shared storage at /sdcard; shown already, it stays.
 fn show_owner_storage() -> Result<()> {
     let at = Path::new(SDCARD);
+    // A link naming the card in the slot is taken away first: this name is
+    // the installed system's own storage, not the card's.
+    if std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        std::fs::remove_file(at).with_context(|| format!("take away the link {SDCARD}"))?;
+    }
     if mount::is_mount_point(at)? {
         return Ok(());
     }

@@ -608,6 +608,10 @@ fn look_for_removable(
         if p.shown.is_ok() {
             skyward_block::mount::umount_detach(Path::new(at))?;
         }
+        // The name the card goes by goes with it.
+        if at == CARD {
+            crate::alias::unlink(crate::alias::SDCARD)?;
+        }
         skyward_sys::kmsg(&format!("{what} {} is gone", p.drive.disk))?;
         *plugged = None;
         *seen = None;
@@ -639,6 +643,15 @@ fn look_for_removable(
             }
         }
     };
+    // The card is also named where Android keeps the external one, and taken
+    // away from there with it.
+    if at == CARD {
+        match &shown {
+            Ok(()) => crate::alias::link(crate::alias::SDCARD, Path::new(at))?,
+            Err(_) => crate::alias::unlink(crate::alias::SDCARD)?,
+        }
+    }
+
     let told = match &shown {
         Ok(()) => Removable::Shown,
         Err(why) => Removable::Unreadable(why.clone()),

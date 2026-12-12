@@ -8,6 +8,7 @@ use skyward_vab::SnapshotState;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "android")]
+mod alias;
 mod backup;
 #[cfg(target_os = "android")]
 mod decrypt;
@@ -542,6 +543,12 @@ fn bring_up(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>, found: Result<k
     for name in &cfg.partitions.mounted {
         let at = skyward_block::fstab::mount(name)?;
         skyward_sys::kmsg(&format!("{name} is mounted on {}", at.display()))?;
+        // The installed system is named where its own programs look for it,
+        // beside the recovery's own /system rather than over it.
+        if name == "system" {
+            alias::link(alias::SYSTEM, &at)?;
+            skyward_sys::kmsg(&format!("{name} is also named at {}", alias::SYSTEM))?;
+        }
         mounted.push((name.clone(), at));
     }
     let props = match slot {
