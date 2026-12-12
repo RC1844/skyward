@@ -837,6 +837,12 @@ impl Responder {
     }
 
     fn send_object_info(&mut self, cmd: &Command, data: &[u8]) -> Reply {
+        // A computer that asks with no object info at all is asking whether
+        // it may write here: it is told the storage and the folder it asked
+        // about, and the writing that follows is its own.
+        if data.is_empty() {
+            return Reply::ok().params(&[STORAGE_ID, PARENT_ROOT, 1]);
+        }
         let Some([id, parent]) = cmd.take::<2>() else { return Reply::code(response::INVALID_PARAMETER) };
         if !self.storage_named(id) || id == 0xFFFF_FFFF {
             return Reply::code(response::INVALID_STORAGE_ID);
@@ -850,8 +856,11 @@ impl Responder {
             return Reply::code(response::INVALID_PARENT_OBJECT);
         }
         let Some(info) = ObjectInfo::read(data) else { return Reply::failed(response::INVALID_PARAMETER, "the object info is cut short") };
-        if info.name.is_empty() || info.name == "." || info.name == ".." || info.name.contains('/') {
-            return Reply::failed(response::INVALID_PARAMETER, format!("{:?} cannot be a name", info.name));
+        // A name is held to what the disks here take: no separator inside it,
+        // no end of a string in it, and no more bytes than a filesystem takes
+        // where the protocol would allow 255 UTF-16 units.
+        if info.name.is_empty() || info.name == "." || info.name == ".." || info.name.contains('/') || info.name.contains('\0') || info.name.len() > 255 {
+            return Reply::failed(response::INVALID_PARAMETER, format!("{:?} cannot be a name here", info.name));
         }
         let into = store.path(folder).expect("a known folder has a path");
         let path = into.join(&info.name);
