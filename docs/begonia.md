@@ -232,7 +232,8 @@ skyward-pack recovery --stock <stock> \
 | 恢复 | ✅ | 从 `20261212-154000` 恢复 boot set：日志 `restored boot/dtbo/vbmeta/recovery`、`backup restored, all but []`；恢复后四个分区 SHA-256 与恢复前逐项一致（`3726e14a…`/`12686773…`/`ea87f1f7…`/`ea0eb283…`） |
 | 重启/开机自启 | ✅ | 恢复后从 `fastboot reboot recovery` 冷启动：`begonia 0.5.2 recovery up`（7.09 s）、`State=Alive`、背光 205、`/mnt/system`+`/vendor`+`/mnt/vendor/persist`+`/mnt/card` 全挂上；跑的是备份里那版镜像（md5 `b1dd6c2b…`），说明恢复写回的镜像可引导 |
 | 开机重建软链 | ✅ | 换上当前构建后：日志 `system is also named at /system_installed`，`/system_installed -> /mnt/system`、`/sdcard -> /mnt/card`，`ls /sdcard` 列出卡上的 Alarms/Android/Audiobooks |
-| 安装 | 🟡 | 从卡选中 zip 被安装器认下（`install: a zip with an install script`），走到确认前取消；未做真实安装 |
+| 安装（脚本 zip） | ✅ | Magisk_29.0.zip 安装完成：`install: Ran { wipe_cache: false }`，`boot` 分区由 `3726e14a…` 变为 `9c414f55…`（Magisk 改写 ramdisk）|
+| 刷写镜像（raw `.img`） | ✅ | 安装页选 `TWRP_begonia_3.7.0_MIUI12.5.img` → 目标 `recovery`：写完后 `recovery` 分区 SHA-256 = `0873660ae58f9c17…`，与卡上文件逐字节一致；随后把 Skyward 写回 |
 
 > 踩坑：`/system/bin/recovery <子命令>` 会按 argv[0] 当成「启动 recovery 服务」，
 > 结果是第二个实例抢 fb/input 并 panic，机器从 USB 掉了。跑 CLI 要先把二进制放成
