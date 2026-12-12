@@ -3,6 +3,7 @@
 //! phone asks of the thread meanwhile.
 
 use crate::codes::{op, response};
+use crate::dataset;
 use crate::dataset::Command;
 use crate::responder::{Device, Incoming, Outgoing, Received, Reply, Responder, Storage, DATASET_MAX};
 use crate::link::Link;
@@ -131,11 +132,6 @@ impl Service {
         let _ = skyward_sys::kmsg(&format!("mtp: the computer is offered {:?}", storage.as_ref().map(|s| s.top.display().to_string())));
         let (done, given) = mpsc::channel();
         self.stop.store(true, Ordering::Relaxed);
-        // A thread waiting in the kernel''s read is woken by a signal: the
-        // wake pipe alone does not end that read.
-        if self.kernel {
-            crate::kernel::Port::wake();
-        }
         self.send(Message::Offer(storage, done))?;
         given.recv_timeout(GIVE_BACK).map_err(|_| anyhow!("the MTP thread has not let go of the storage"))
     }
@@ -253,6 +249,14 @@ fn session(port: &mut Link, r: &mut Responder, mail: &mut Mailbox) -> Result<End
             kmsg(&format!("mtp: {} bytes came that are no command", bytes.len()))?;
             continue;
         };
+
+        // The data of a transaction may start in the transfer its command came
+        // in: what follows the command's parameters is the start of it.
+        let at = dataset::HEADER + 4 * cmd.params.len();
+        let tail = bytes.get(at..).unwrap_or_default();
+        if !tail.is_empty() {
+            port.set_pending(tail);
+        }
         transaction = cmd.transaction;
         match answer(port, r, mail, &cmd) {
             Ok(()) => {}
@@ -280,7 +284,7 @@ fn answer(port: &mut Link, r: &mut Responder, mail: &mut Mailbox, cmd: &Command)
         Incoming::None => r.answer(cmd, None),
         Incoming::Dataset => {
             let mut data = Vec::new();
-            let (_, _, failed) = port.receive(&mut stop, false, &mut |piece| {
+            let (_, failed) = port.receive_dataset(&mut stop, &mut |piece| {
                 if data.len() + piece.len() > DATASET_MAX {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "the dataset is longer than any the phone takes"));
                 }
@@ -292,8 +296,8 @@ fn answer(port: &mut Link, r: &mut Responder, mail: &mut Mailbox, cmd: &Command)
                 None => r.answer(cmd, Some(&data)),
             }
         }
-        Incoming::File { file, offset, unbounded, length } => {
-            let came = port.receive_file(&file, offset, length, unbounded, &mut stop);
+        Incoming::File { file, offset, unbounded } => {
+            let came = port.receive_file(&file, offset, unbounded, &mut stop);
             drop(file);
             let outcome = match came {
                 Ok((n, None)) => Received::Done(n),
@@ -309,7 +313,7 @@ fn answer(port: &mut Link, r: &mut Responder, mail: &mut Mailbox, cmd: &Command)
             }
         }
         Incoming::Refused(reply) => {
-            port.receive(&mut stop, false, &mut |_| Ok(()))?;
+            port.receive_dataset(&mut stop, &mut |_| Ok(()))?;
             reply
         }
     };

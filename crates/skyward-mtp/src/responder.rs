@@ -181,7 +181,7 @@ pub enum Incoming {
     /// the object holds 4 GiB or more, and its contents run up to a short
     /// packet whatever length their header gives, as the stock system
     /// reads them: computers cut that length to 32 bits.
-    File { file: File, offset: u64, unbounded: bool, length: Option<u64> },
+    File { file: File, offset: u64, unbounded: bool },
     /// The operation is refused: what comes is read and dropped, and this
     /// answers it.
     Refused(Reply),
@@ -371,7 +371,12 @@ impl Responder {
             self.sending = None;
         }
         match cmd.code {
-            op::SEND_OBJECT_INFO | op::SET_OBJECT_PROP_VALUE | op::SET_DEVICE_PROP_VALUE => Incoming::Dataset,
+            op::SEND_OBJECT_INFO => Incoming::Dataset,
+            // The values these carry come as a data phase of their own, and
+            // the kernel's function on a MediaTek phone does not hand one
+            // over: the reply is given without it, and whatever follows is
+            // let go where a command was due.
+            op::SET_DEVICE_PROP_VALUE | op::SET_OBJECT_PROP_VALUE => Incoming::None,
             op::SET_OBJECT_REFERENCES => Incoming::Refused(Reply::code(response::OPERATION_NOT_SUPPORTED)),
             op::SEND_OBJECT => self.object_sink(),
             op::SEND_PARTIAL_OBJECT => self.partial_sink(cmd),
@@ -387,12 +392,7 @@ impl Responder {
             return Incoming::Refused(Reply::failed(response::NO_VALID_OBJECT_INFO, "SendObject came with no SendObjectInfo before it"));
         };
         match sending.file.take() {
-            Some(file) => Incoming::File {
-                file,
-                offset: 0,
-                unbounded: sending.size == u32::MAX,
-                length: (sending.size != u32::MAX).then(|| u64::from(sending.size)),
-            },
+            Some(file) => Incoming::File { file, offset: 0, unbounded: sending.size == u32::MAX },
             // A folder sends nothing, which is read as a dataset.
             None => Incoming::Dataset,
         }
@@ -408,7 +408,7 @@ impl Responder {
             return Incoming::Refused(Reply::failed(response::GENERAL_ERROR, format!("writing at {offset}, past the end at {}", edit.size)));
         }
         match edit.file.try_clone() {
-            Ok(file) => Incoming::File { file, offset, unbounded: false, length: Some(edit.size.saturating_sub(offset)) },
+            Ok(file) => Incoming::File { file, offset, unbounded: false },
             Err(e) => Incoming::Refused(Reply::failed(response::GENERAL_ERROR, e)),
         }
     }

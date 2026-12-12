@@ -3,8 +3,6 @@
 //! kernel's own function, the gadget moves the data and this side only
 //! answers the commands. Which one is used is what the phone's init makes.
 
-use crate::codes::container;
-use crate::dataset::Header;
 use crate::kernel;
 use crate::usb::{self, Halt, Next};
 use anyhow::Result;
@@ -25,8 +23,12 @@ impl Link {
     /// The function the phone has: the kernel's own where init made its node,
     /// and otherwise the descriptors the recovery writes itself.
     pub fn open(wake: RawFd) -> Result<Link> {
-        if kernel::available() {
-            return Ok(Link::Kernel(kernel::Port::open()?));
+        // A kernel whose function is there but cannot be opened yet falls
+        // back to the descriptors, which carry it all the same.
+        if kernel::available()
+            && let Ok(port) = kernel::Port::open(wake)
+        {
+            return Ok(Link::Kernel(port));
         }
         Ok(Link::Ffs(usb::Port::open(wake)?))
     }
@@ -39,9 +41,7 @@ impl Link {
     /// Say that this thread serves the function, so that the phone may wake
     /// it out of the read it waits in.
     pub fn serving_here(&self) {
-        if let Link::Kernel(p) = self {
-            p.serving_here();
-        }
+        // The kernel's port is woken through the pipe it was opened with.
     }
 
     pub fn enabled(&self) -> bool {
@@ -65,6 +65,13 @@ impl Link {
         }
     }
 
+    /// What came after a command in the transfer it came in, which is the
+    /// start of the data that command brings.
+    pub fn set_pending(&mut self, tail: &[u8]) {
+        if let Link::Kernel(p) = self {
+            p.set_pending(tail);
+        }
+    }
 
     pub fn disconnected(&mut self) -> io::Result<()> {
         match self {
@@ -101,29 +108,20 @@ impl Link {
         }
     }
 
-    /// The data the computer sends with a command, `sink` given it as it
-    /// comes, and how much came.
-    pub fn receive(&mut self, stop: &mut dyn FnMut() -> bool, unbounded: bool, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<(Header, u64, Option<io::Error>), Halt> {
+    /// The data a command brings as a dataset, `sink` given it as it comes.
+    pub fn receive_dataset(&mut self, stop: &mut dyn FnMut() -> bool, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<(u64, Option<io::Error>), Halt> {
         match self {
-            Link::Ffs(p) => p.receive(stop, unbounded, sink),
-            Link::Kernel(p) => {
-                let (taken, failed) = p.receive(stop, unbounded, sink)?;
-                let header = Header { length: u32::try_from(taken).unwrap_or(u32::MAX), kind: container::DATA, code: 0, transaction: 0 };
-                Ok((header, taken, failed))
+            Link::Ffs(p) => {
+                let (_, taken, failed) = p.receive(stop, false, sink)?;
+                Ok((taken, failed))
             }
+            Link::Kernel(p) => p.receive_dataset(stop, sink),
         }
     }
 
     /// Take an object's contents from the computer into `file` from
-    /// `offset`, `length` bytes of them where the computer said how many.
-    pub fn receive_file(
-        &mut self,
-        file: &File,
-        offset: u64,
-        length: Option<u64>,
-        unbounded: bool,
-        stop: &mut dyn FnMut() -> bool,
-    ) -> Result<(u64, Option<io::Error>), Halt> {
+    /// `offset`.
+    pub fn receive_file(&mut self, file: &File, offset: u64, unbounded: bool, stop: &mut dyn FnMut() -> bool) -> Result<(u64, Option<io::Error>), Halt> {
         match self {
             Link::Ffs(p) => {
                 use std::os::unix::fs::FileExt;
@@ -138,10 +136,7 @@ impl Link {
             }
             // The kernel writes the file itself: what it took is what the
             // file holds once it is done.
-            Link::Kernel(p) => {
-                let taken = p.receive_file(file, offset, length)?;
-                Ok((taken, None))
-            }
+            Link::Kernel(p) => p.receive_file(file, offset, unbounded, stop),
         }
     }
 }

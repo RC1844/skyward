@@ -47,8 +47,14 @@ impl Command {
     /// whole parameters follow it, five at most.
     pub fn read(bytes: &[u8]) -> Option<Command> {
         let header = Header::read(bytes)?;
+        if header.kind != container::COMMAND {
+            return None;
+        }
+        // A transfer may carry the start of the data phase after the command:
+        // the command is its header and the parameters it counts.
+        let bytes = bytes.get(..header.length as usize)?;
         let rest = bytes.len() - HEADER;
-        if header.kind != container::COMMAND || header.length as usize != bytes.len() || !rest.is_multiple_of(4) || rest > 5 * 4 {
+        if !rest.is_multiple_of(4) || rest > 5 * 4 {
             return None;
         }
         let mut r = Reader::new(&bytes[HEADER..]);
