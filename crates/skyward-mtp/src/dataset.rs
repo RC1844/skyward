@@ -236,12 +236,12 @@ mod tests {
         // One read of the kernel's node can carry a command and the start of
         // the data it brings: the command is its header and parameters, and
         // what follows belongs to the data phase.
-        let mut bytes = short(container::COMMAND, op::SEND_OBJECT_INFO, 7, &[1, 2]);
-        bytes.extend_from_slice(&data_header(op::SEND_OBJECT_INFO, 7, 4));
+        let mut bytes = short(container::COMMAND, crate::codes::op::SEND_OBJECT_INFO, 7, &[1, 2]);
+        bytes.extend_from_slice(&data_header(crate::codes::op::SEND_OBJECT_INFO, 7, 4));
         bytes.extend_from_slice(b"abcd tapped on");
         let cmd = Command::read(&bytes).expect("a command and what came after it");
         let at = HEADER + 4 * cmd.params.len();
-        assert_eq!(Header::read(&bytes[at..]).map(|h| (h.kind, h.code)), Some((container::DATA, op::SEND_OBJECT_INFO)), "what follows is the data phase's");
+        assert_eq!(Header::read(&bytes[at..]).map(|h| (h.kind, h.code)), Some((container::DATA, crate::codes::op::SEND_OBJECT_INFO)), "what follows is the data phase's");
     }
     #[test]
     fn numbers_and_strings_read_back_as_written() {
