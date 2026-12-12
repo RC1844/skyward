@@ -23,6 +23,10 @@ const COMMAND_MAX: usize = dataset::HEADER + 5 * 4;
 /// The most a dataset container holds, as the responder takes them.
 const DATASET_MAX: usize = 512 * 1024;
 
+/// How long the data a command names is waited for before it is taken as
+/// none.
+const DATA_WAIT: i32 = 2000;
+
 
 /// The thread serving the function, which a signal wakes out of the read it
 /// waits in: the kernel's read has no timeout of its own, and ignores being
@@ -179,59 +183,78 @@ impl Port {
         }
     }
 
+    /// Wait up to `ms` for the node to have something to read: whether it
+    /// did before the wait ran out.
+    fn waits(&self, ms: i32) -> Result<bool, Halt> {
+        let mut fd = libc::pollfd { fd: self.node.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        loop {
+            let n = unsafe { libc::poll(&mut fd, 1, ms) };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(Halt::Failed(e));
+            }
+            if n == 0 {
+                return Ok(false);
+            }
+            if fd.revents & libc::POLLIN != 0 {
+                return Ok(true);
+            }
+            return Err(Halt::Disconnected);
+        }
+    }
+
+    /// One container the computer sent, up to `most` bytes: nothing when a
     /// One container the computer sent, up to `most` bytes: nothing when a
     /// read the phone interrupted came back empty.
     fn container(&mut self, most: usize) -> Result<Option<Vec<u8>>, Halt> {
-        let mut head = [0u8; dataset::HEADER];
-        match self.exactly(&mut head) {
-            Ok(false) => return Ok(None),
-            Ok(true) => {}
-            Err(halt) => return Err(halt),
-        }
-        let header = Header::read(&head).ok_or_else(|| Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, "the header is no container")))?;
-        let length = header.length as usize;
-        if length < dataset::HEADER || length > most {
-            return Err(Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, format!("a container of {length} bytes is no command"))));
-        }
-        let mut bytes = head.to_vec();
-        bytes.resize(length, 0);
-        match self.exactly(&mut bytes[dataset::HEADER..]) {
-            Ok(true) => Ok(Some(bytes)),
-            Ok(false) => Ok(None),
-            Err(halt) => Err(halt),
-        }
-    }
-
-    /// Read `bytes` whole; `false` when a read the phone interrupted took
-    /// nothing, which leaves the container where it was to be read again.
-    fn exactly(&mut self, bytes: &mut [u8]) -> Result<bool, Halt> {
-        let mut at = 0;
-        while at < bytes.len() {
-            match self.node.read(&mut bytes[at..]) {
-                Ok(0) => return Err(Halt::Disconnected),
-                Ok(n) => at += n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                    if at == 0 {
-                        return Ok(false);
-                    }
-                }
-                // The kernel gives up a read when the function is taken down,`r`n                // which is the computer letting the function go, not a fault of`r`n                // this side: the containers are asked again once it is back.
-                Err(e) if matches!(e.raw_os_error(), Some(libc::ESHUTDOWN | libc::ENODEV | libc::ECANCELED | libc::EIO)) => {
-                    return Err(Halt::Disconnected);
-                }
-                Err(e) => return Err(Halt::Failed(e)),
+        // The kernel hands over one request at a time, whole: a packet read
+        // in pieces leaves the rest of it where nothing reads it.
+        let mut bytes = vec![0u8; most];
+        let n = match self.node.read(&mut bytes) {
+            Ok(0) => return Err(Halt::Disconnected),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(None),
+            // The kernel gives up a read when the function is taken down,
+            // which is the computer letting it go, not a fault of this side.
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ESHUTDOWN | libc::ENODEV | libc::ECANCELED | libc::EIO)) => {
+                return Err(Halt::Disconnected);
             }
+            Err(e) => return Err(Halt::Failed(e)),
+        };
+        bytes.truncate(n);
+        let header = Header::read(&bytes).ok_or_else(|| Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, "the header is no container")))?;
+        if header.length as usize != n {
+            return Err(Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, format!("{n} bytes came where a container of {} starts", header.length))));
         }
-        Ok(true)
+        Ok(Some(bytes))
     }
-
     /// Read the data the computer sends with a command, its header taken in
     /// and dropped, `sink` given the payload as it comes.
     pub fn receive(&mut self, stop: &mut dyn FnMut() -> bool, unbounded: bool, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<(u64, Option<io::Error>), Halt> {
         if stop() {
             return Err(Halt::Stopped);
         }
-        let Some(bytes) = self.container(DATASET_MAX)? else { return Ok((0, None)) };
+        // The data a command names comes as a packet of its own, and not
+        // always at the same moment: a read that finds none is waited on
+        // once, and only then taken as no data at all.
+        let bytes = match self.container(DATASET_MAX) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Ok((0, None)),
+            Err(Halt::Failed(e)) if e.raw_os_error() == Some(libc::EINVAL) => {
+                if !self.waits(DATA_WAIT)? {
+                    return Ok((0, None));
+                }
+                match self.container(DATASET_MAX) {
+                    Ok(Some(bytes)) => bytes,
+                    Ok(None) => return Ok((0, None)),
+                    Err(halt) => return Err(halt),
+                }
+            }
+            Err(halt) => return Err(halt),
+        };
         let header = Header::read(&bytes).ok_or_else(|| Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, "the data came without a header")))?;
         if header.kind != container::DATA {
             return Err(Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, "the data came as no data phase")));

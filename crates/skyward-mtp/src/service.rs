@@ -128,6 +128,7 @@ impl Service {
     /// had under way in the storage offered before goes on: a transfer is
     /// broken off and long work on files stops.
     pub fn offer(&self, storage: Option<Storage>) -> Result<()> {
+        let _ = skyward_sys::kmsg(&format!("mtp: the computer is offered {:?}", storage.as_ref().map(|s| s.top.display().to_string())));
         let (done, given) = mpsc::channel();
         self.stop.store(true, Ordering::Relaxed);
         // A thread waiting in the kernel''s read is woken by a signal: the
