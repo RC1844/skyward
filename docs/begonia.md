@@ -100,27 +100,30 @@
   `vfat` 用 `utf8`、`exfat/ntfs3` 用 `iocharset=utf8`），备份/删除时临时改为可写。
 - 待真机：中文名显示、从卡安装、备份到卡；以及「卡上 LFN 是否本来就坏了」的取证。
 
-### F. MTP（🟡 代码完、待真机）
+### F. MTP（🟡 会话与列举已通、拷贝待验）
 
 - 社区结论：主机对 FunctionFS 的 MTP 只发 `SendObjectInfo`、从不开始数据阶段，
   应改绑内核自带的 `mtp.gs`（`usb_f_mtp`）：驱动在内核里搬文件，用户空间只解析容器。
-- 新增 `crates/skyward-mtp/src/kernel.rs`：打开 `/dev/mtp_usb`，从节点读命令容器、
-  写数据容器与响应；文件数据走 ioctl（`MTP_SEND_FILE_WITH_HEADER` = `0x40204D00`、
-  `MTP_RECEIVE_FILE` = `0x40204D02`，`mtp_file_range` 32 字节；`MTP_SEND_EVENT` = `0x40104D03`，
-  `mtp_event` 16 字节），不需要把文件内容拷进用户空间。
-- 新增 `crates/skyward-mtp/src/link.rs`：把「内核自带的 function」与「自己写描述符的
-  functionfs」统一成一个 Link，服务层照旧只谈命令与数据；有 `/dev/mtp_usb` 走前者，
-  否则回退后者（内核没有 `f_mtp` 的机型不受影响）。
-- `responder` 的 `Incoming::File` 带上 `SendObjectInfo` 给的字节数，内核据此知道收多少，
-  不知道时按 `0xFFFFFFFF` 收到主机收尾。
+- 读的是**字节流不是包**：`read()` 返回最多 16 KiB（`BULK`），一条命令与它数据阶段的**开头**
+  可能在同一批里到；命令之后剩下的字节要留给数据阶段（`set_pending`），再按头部长度续读。
+  这是照社区实现（`Simlalsy/skyward-dandelion` 的 `crates/skyward-mtp/src/kernel.rs`）对齐的。
+- ioctl 号（`linux/usb/f_mtp.h` 的 `_IOW` 展开）：`MTP_RECEIVE_FILE = 0x40204D01`、
+  `MTP_SEND_EVENT = 0x40104D03`、`MTP_SEND_FILE_WITH_HEADER = 0x40204D04`；
+  `mtp_file_range` 32 字节（`fd`、`offset`、`length`、`command`、`transaction`）。
+- 响应与数据集直接 `write()` 回节点；事件走 `MTP_SEND_EVENT`（`mtp_event` 16 字节）。
 - `mtp.rc`：两个 function 都建，`sys.usb.mtp.ready` 时绑 `mtp.gs0`、
-  `sys.usb.ffs.mtp.ready` 时绑 `ffs.mtp`。
-- 存储交接：内核的 `read()` 在内核里等主机、且忽略 `O_NONBLOCK`，所以 `offer()` 先给该线程发
-  `SIGUSR1`（处理器空转、不带 `SA_RESTART`），阻塞的读以 EINTR 结束，服务循环把电话的请求办完
-  再读下一条命令；`duration` 之内没让出就还是 10 秒超时报错。
-- 待真机：Windows 资源管理器能列出设备、拷入文件回读 SHA-256 一致；以及 MTP 服务期间
-  开始安装/备份时存储能让回来。
-- 不刷机期间的验证：用 configfs 手工建 `mtp.gs0` 并重绑 UDC 等效复现；
+  `sys.usb.ffs.mtp.ready` 时绑 `ffs.mtp`；端口去 `none` 时 `stop adbd`，绑定时再起，
+  adb 才不会因端点失效掉线。
+- 存储交接：`offer()` 通过端口打开时拿到的那根 wake 管道通知线程，不再需要 `SIGUSR1`。
+- 已验：Windows「此电脑」出现 `Redmi Note 8 Pro` → `内部存储设备`（= SD 卡），
+  列出 `.八字`/`Alarms`/`DCIM` 等，中文名正常；`OpenSession`/`GetDeviceInfo`/
+  `GetStorageIDs`/`GetObjectHandles` 全通。
+- **待验**：拷入 `SendObjectInfo`/`SendObject` 与拷出 `GetObject`（本轮协议刚对齐社区，
+  下一步就是这两条），以及 MTP 服务期间开始安装/备份时存储能让回来。
+- 踩坑记录：启动流程里重复调 `file_transfer(true)` 会命中 `unreachable!`，服务崩溃循环
+  → init 重启整机；改完先 `setprop ctl.stop recovery` 后手动跑二进制看 stderr 再部署。
+
+
   ramdisk 里的正式路径记为「待一次刷机确认」。
 
 ### G. 非 A/B 与 MTK 分区（🟡 部分）
@@ -181,10 +184,10 @@ skyward-pack recovery --stock <stock> \
   --mono-license resources\fonts\KirkMono-OFL.txt \
   --out target\begonia\skyward-begonia.img
   -> 67,108,864 B（正好一个分区）
-  -> page 2048；kernel 14,402,320；gzip ramdisk 36,066,167
+  -> page 2048；kernel 14,402,320；gzip ramdisk 36,066,629
   -> dtbo 88,269 @50,472,960；dtb 165,266；摘要校验通过
   -> AVBf footer，vbmeta @50,728,960（未签名，rollback 0，继承原厂）
-  -> 镜像 SHA-256 a6d76e57ff3dd23356faf512d40f58cad79c299e5a4ce7bedf26405cb6c54ba9（已刷入真机）
+  -> 镜像 SHA-256 5404afbe4a3d41857b2df74ca8b3f773f24f96434726cd0d57c7c4a4a725ed67（含社区对齐的 MTP 传输）
   -> ramdisk 内：system/bin/recovery 10,552,904；skyward/system-init 1,098,840；
      skyward/device.toml 6,149；MiSansVF.ttf 20,093,424；skyward-mtp.rc
 
