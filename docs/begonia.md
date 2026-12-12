@@ -100,36 +100,29 @@
   `vfat` 用 `utf8`、`exfat/ntfs3` 用 `iocharset=utf8`），备份/删除时临时改为可写。
 - 待真机：中文名显示、从卡安装、备份到卡；以及「卡上 LFN 是否本来就坏了」的取证。
 
-### F. MTP（🟡 会话与列举已通、拷贝待验）
+### F. MTP（✅ 真机验证：可读可写，哈希一致）
 
 - 社区结论：主机对 FunctionFS 的 MTP 只发 `SendObjectInfo`、从不开始数据阶段，
   应改绑内核自带的 `mtp.gs`（`usb_f_mtp`）：驱动在内核里搬文件，用户空间只解析容器。
-- 读的是**字节流不是包**：`read()` 返回最多 16 KiB（`BULK`），一条命令与它数据阶段的**开头**
-  可能在同一批里到；命令之后剩下的字节要留给数据阶段（`set_pending`），再按头部长度续读。
-  这是照社区实现（`Simlalsy/skyward-dandelion` 的 `crates/skyward-mtp/src/kernel.rs`）对齐的。
-- ioctl 号（`linux/usb/f_mtp.h` 的 `_IOW` 展开）：`MTP_RECEIVE_FILE = 0x40204D01`、
-  `MTP_SEND_EVENT = 0x40104D03`、`MTP_SEND_FILE_WITH_HEADER = 0x40204D04`；
-  `mtp_file_range` 32 字节（`fd`、`offset`、`length`、`command`、`transaction`）。
-- 响应与数据集直接 `write()` 回节点；事件走 `MTP_SEND_EVENT`（`mtp_event` 16 字节）。
-- `mtp.rc`：两个 function 都建，`sys.usb.mtp.ready` 时绑 `mtp.gs0`、
-  `sys.usb.ffs.mtp.ready` 时绑 `ffs.mtp`；端口去 `none` 时 `stop adbd`，绑定时再起，
-  adb 才不会因端点失效掉线。
-- 存储交接：`offer()` 通过端口打开时拿到的那根 wake 管道通知线程，不再需要 `SIGUSR1`。
-- 已验：Windows「此电脑」出现 `Redmi Note 8 Pro` → `内部存储设备`（= SD 卡），
-  列出 `.八字`/`Alarms`/`DCIM` 等，中文名正常；`OpenSession`/`GetDeviceInfo`/
-  `GetStorageIDs`/`GetObjectHandles` 全通。
-- **待验**：拷入 `SendObjectInfo`/`SendObject` 与拷出 `GetObject`（本轮协议刚对齐社区，
-  下一步就是这两条），以及 MTP 服务期间开始安装/备份时存储能让回来。
-- 踩坑记录：启动流程里重复调 `file_transfer(true)` 会命中 `unreachable!`，服务崩溃循环
-- **本轮卡点（2026-12-13 01:2x）**：Windows 在 `GetObjectPropsSupported (0x9801)` 连问 9 个格式后**不再发任何命令**，
-  12 秒后让出 function；其后从未出现 `GetStorageIDs (0x1004)`/`GetObjectHandles (0x1007)`。
-  已排除：属性列表内容（空列表同样卡）、应答码（回 `OPERATION_NOT_SUPPORTED` 同样卡）、数据集走 ioctl（反而发不出去）。
-  已确认可用：`OpenSession`/`GetDeviceInfo`（393 字节）`/SetDevicePropValue`（读到 107 字节数据）`/GetDevicePropDesc (0x1014)`。
-  下一步方向：抓一次 Windows 侧 WPD 的 MTP 报文（USB 抓包或 ETW），或对照 AOSP `MtpServer` 在 props burst 之后期待的交互。
-  → init 重启整机；改完先 `setprop ctl.stop recovery` 后手动跑二进制看 stderr 再部署。
+- 读的是**字节流不是包**：`read()` 返回最多 16 KiB，一条命令与它数据阶段的**开头**可能同批到达；
+  命令之后的字节按容器的种类分开：是命令就下一轮回答，是数据阶段就交给应答去读（`set_pending`）。
+- ioctl 号按 `_IOW` 展开：`MTP_RECEIVE_FILE = 0x40204D01`、`MTP_SEND_EVENT = 0x40104D03`、
+  `MTP_SEND_FILE_WITH_HEADER = 0x40204D04`；`mtp_file_range` 32 字节。
+- **内核的 read 在驱动里等主机**（`monitor_mtp_read`），`O_NONBLOCK` 无效：
+  「让出存储」靠 `pthread_kill(SIGUSR1)` 打断那次读，处理器空转、不带 `SA_RESTART`。
+- 会话时机：**绑定 function 之前就要把存储提供进去**（`Service::start` 里 pre-offer），
+  否则电脑开会话时问到的是空设备，随后自己放弃（表现为「此电脑」里一闪就没）。
+- 写入：卡平时只读挂载，`Transfer::offer` 在把它交给电脑时 `remount_writable(true)`，收回时再 `false`；
+  vfat 不保存属主，`skyward_files::give()` 在 `keeps.owner == false` 时按文件系统所建即所得，不再要求 chown。
+- 已验（2026-12-13 02:0x）：`此电脑 → Redmi Note 8 Pro → 内部存储设备` 列出卡上真实目录（含 `.八字` 等中文名）；
+  被拒绝过的一次写入在修好只读与属主后成功：
+  `SendObjectInfo (0x100c)` → OK `[storage, parent, handle]`、`SendObject (0x100d)` → OK，
+  手机侧 `/mnt/card/Download/mtp-test.bin` 1,048,576 字节，
+  SHA-256 `68363f11dba58b158e9ea2ef283e59ccc6e1f6788d347be36ea814e7e315f3e4` **与电脑上的源文件一致**。
+- 踩坑记录：启动流程里重复调 `file_transfer(true)` 会命中 `unreachable!`，服务崩溃循环 → init 重启整机；
+  改完先 `setprop ctl.stop recovery` 后手动跑二进制看 stderr；部署用刷镜像 + `fastboot reboot recovery`，
+  不要热重启服务（`ctl.stop/start` 会把 USB 带没）。
 
-
-  ramdisk 里的正式路径记为「待一次刷机确认」。
 
 ### G. 非 A/B 与 MTK 分区（🟡 部分）
 
