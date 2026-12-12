@@ -264,16 +264,29 @@ impl Update {
 }
 
 pub fn snapshot_state() -> Result<SnapshotState> {
+    // A phone that keeps no super keeps no snapshots either: an update is
+    // written straight into the partitions it is for, and none is ever in
+    // flight. Only where super is read can the state be unknown.
+    if !has_super() {
+        return Ok(SnapshotState::None);
+    }
     if !skyward_block::mount::is_mount_point(Path::new(METADATA))? {
         return Ok(SnapshotState::Unknown);
     }
     Ok(read_state(Path::new(OTA_DIR))?.phase())
 }
 
+/// Whether the phone keeps its system in super, where an update's
+/// snapshots live: a phone without it, as one that is not A/B is, updates
+/// the partitions of its own that it has.
+pub fn has_super() -> bool {
+    Path::new(skyward_block::BY_NAME).join("super").exists()
+}
+
 /// The update libsnapshot keeps track of, where /metadata is mounted to
 /// tell; `None` where it is not.
 pub fn update() -> Result<Option<Update>> {
-    if !skyward_block::mount::is_mount_point(Path::new(METADATA))? {
+    if !has_super() || !skyward_block::mount::is_mount_point(Path::new(METADATA))? {
         return Ok(None);
     }
     read_update(Path::new(OTA_DIR)).map(Some)
