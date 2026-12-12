@@ -181,10 +181,10 @@ skyward-pack recovery --stock <stock> \
   --mono-license resources\fonts\KirkMono-OFL.txt \
   --out target\begonia\skyward-begonia.img
   -> 67,108,864 B（正好一个分区）
-  -> page 2048；kernel 14,402,320；gzip ramdisk 36,066,336（解开 62,552,188）
+  -> page 2048；kernel 14,402,320；gzip ramdisk 36,066,165（解开 62,555,300）
   -> dtbo 88,269 @50,472,960；dtb 165,266；摘要校验通过
   -> AVBf footer，vbmeta @50,728,960（未签名，rollback 0，继承原厂）
-  -> 镜像 SHA-256 c025b8bd27ed45f327b46cb57c19416455627a7f373c96dbd889d08ca15cc61e
+  -> 镜像 SHA-256 67b9d7b83017a28d94fa63a8034f7ef3ff47a2a894377c9a5e8749f899aac863
   -> ramdisk 内：system/bin/recovery 10,552,904；skyward/system-init 1,098,840；
      skyward/device.toml 6,149；MiSansVF.ttf 20,093,424；skyward-mtp.rc
 
@@ -230,6 +230,8 @@ skyward-pack recovery --stock <stock> \
 | 备份（boot set） | ✅ | `/mnt/card/Skyward/backups/20261212-154000`：boot 64 MiB `3726e14a…`、dtbo 32 MiB、vbmeta 8 MiB、recovery 64 MiB `ea0eb283…`（= 镜像 SHA-256），与分区实测一致 |
 | 备份（EFS/数据类） | ✅ | `20261212-154614`：nvram/nvdata/nvcfg/persist 压缩后共约 1.9 MB（原 230 MiB）；LZ4 解压后长度与 SHA-256 逐项对上（`706a240a…`/`63790460…`/`d512f0fb…`/`73c5ee7b…`） |
 | 恢复 | ✅ | 从 `20261212-154000` 恢复 boot set：日志 `restored boot/dtbo/vbmeta/recovery`、`backup restored, all but []`；恢复后四个分区 SHA-256 与恢复前逐项一致（`3726e14a…`/`12686773…`/`ea87f1f7…`/`ea0eb283…`） |
+| 重启/开机自启 | ✅ | 恢复后从 `fastboot reboot recovery` 冷启动：`begonia 0.5.2 recovery up`（7.09 s）、`State=Alive`、背光 205、`/mnt/system`+`/vendor`+`/mnt/vendor/persist`+`/mnt/card` 全挂上；跑的是备份里那版镜像（md5 `b1dd6c2b…`），说明恢复写回的镜像可引导 |
+| 开机重建软链 | ✅ | 换上当前构建后：日志 `system is also named at /system_installed`，`/system_installed -> /mnt/system`、`/sdcard -> /mnt/card`，`ls /sdcard` 列出卡上的 Alarms/Android/Audiobooks |
 | 安装 | 🟡 | 从卡选中 zip 被安装器认下（`install: a zip with an install script`），走到确认前取消；未做真实安装 |
 
 > 踩坑：`/system/bin/recovery <子命令>` 会按 argv[0] 当成「启动 recovery 服务」，
