@@ -70,42 +70,16 @@ server = "https://update.miui.com/updates/miotaV3.php"
 # begonia (RC1844's twrp_redmi_begonia).
 [backup]
 efs = [
-    # Identity.
+    # Identity and calibration only: the radio's own data, where the IMEI
+    # and the modem's calibration live, and the partition the sensors, the
+    # Wi-Fi and the Bluetooth chips keep theirs in. The bootloaders, the
+    # trusted applications' images, the modem image, the coprocessors and
+    # the device tree are firmware: a stock package has them, and they are
+    # not a backup's to keep.
     "nvram",
     "nvdata",
     "nvcfg",
-    "protect1",
-    "protect2",
     "persist",
-    "seccfg",
-    "proinfo",
-    "boot_para",
-    "expdb",
-    "para",
-    "misc",
-    "logo",
-    "frp",
-    "otp",
-    # Firmware: the bootloaders, the trusted applications' images, the
-    # modem, the coprocessors, the camera and audio DSPs, and the device
-    # tree overlay the panel and the board are described in.
-    "lk",
-    "lk2",
-    "tee1",
-    "tee2",
-    "gz1",
-    "gz2",
-    "md1img",
-    "scp1",
-    "scp2",
-    "spmfw",
-    "sspm_1",
-    "sspm_2",
-    "cam_vpu1",
-    "cam_vpu2",
-    "cam_vpu3",
-    "audio_dsp",
-    "dtbo",
 ]
 # What of the data partition a backup leaves out because the secure world
 # keeps it in step with itself, or because it is made again at each boot.

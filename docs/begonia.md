@@ -139,8 +139,8 @@
 
 ### I. `devices/begonia.toml`（✅）
 
-- 全部字段带出处注释；`[haptics].sysfs`；`[partitions].mounted = ["vendor","persist"]`；
-  `[backup].efs` 取自本机分区表 ∩ 社区 TWRP 树的 backup 标记；
+- 全部字段带出处注释；`[haptics].sysfs`；`[partitions].mounted = ["system","vendor","persist"]`（挂载点以 fstab 为准，system 旁挂到 `/mnt/system`）；
+  `[backup].efs` 只留身份与校准类：`nvram`/`nvdata`/`nvcfg`/`persist`（bootloader、tee、modem 镜像、协处理器、dtbo 属固件，原厂包里有，不进备份）；
   `data_skipped` 含 `extm`（上游 #103）。
 - 无 `[wlan]`（conninfra 不在 recovery 内核）、无 `[touch]`（直出）、
   无 `[stock]`（MIUI 12.5 是 block-based 包，不含 recovery 镜像）——理由都写在注释里。
