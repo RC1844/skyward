@@ -41,16 +41,40 @@ impl std::error::Error for Unmounted {}
 /// The installed system's rules for labeling files, from each partition of
 /// `slot` that keeps some: every one of those partitions the slot has must
 /// be mounted, and the system's own are always there.
-pub fn rule_files(slot: Slot) -> Result<Vec<PathBuf>> {
-    let bases = skyward_vab::slot_bases(slot)?;
-    let mounted: Vec<PathBuf> = skyward_vab::mounted_partitions(slot)?.into_iter().map(|m| m.mount_point).collect();
+pub fn rule_files(slot: Option<Slot>) -> Result<Vec<PathBuf>> {
+    // The partitions the rules are kept in, and where each is mounted: the
+    // slot's own where the phone has slots, and otherwise the partitions the
+    // phone's own table names, each at the point it gives.
+    let (bases, mounted): (Vec<String>, Vec<(String, PathBuf)>) = match slot {
+        Some(slot) => (
+            skyward_vab::slot_bases(slot)?,
+            skyward_vab::mounted_partitions(slot)?.into_iter().map(|m| (m.partition.clone(), m.mount_point)).collect(),
+        ),
+        None => {
+            let mut names = Vec::new();
+            let mut points = Vec::new();
+            for entry in skyward_block::fstab::mountable()? {
+                let name = Path::new(&entry.device).file_name().unwrap_or_default().to_string_lossy().into_owned();
+                points.push((name.clone(), skyward_block::fstab::mount_point(&entry)));
+                names.push(name);
+            }
+            (names, points)
+        }
+    };
     let mut found = Vec::new();
     for (base, file) in RULES {
         if !bases.iter().any(|b| b == base) {
             continue;
         }
-        let point = skyward_vab::mount_point(base);
-        if !mounted.contains(&point) {
+        let point = match slot {
+            Some(_) => skyward_vab::mount_point(base),
+            None => mounted
+                .iter()
+                .find(|(name, _)| name == base)
+                .map(|(_, at)| at.clone())
+                .with_context(|| format!("the phone's own table does not mount {base}"))?,
+        };
+        if !mounted.iter().any(|(_, at)| *at == point) {
             return Err(Unmounted(base.into()).into());
         }
         let path = point.join(file);
@@ -58,7 +82,14 @@ pub fn rule_files(slot: Slot) -> Result<Vec<PathBuf>> {
             found.push(path);
         }
     }
-    let system = skyward_vab::mount_point("system").join(RULES[0].1);
+    let system = match slot {
+        Some(_) => skyward_vab::mount_point("system").join(RULES[0].1),
+        None => mounted
+            .iter()
+            .find(|(name, _)| name == "system")
+            .map(|(_, at)| at.join(RULES[0].1))
+            .with_context(|| "the phone's own table does not mount system")?,
+    };
     ensure!(found.first() == Some(&system), "the system keeps no rules at {}", system.display());
     Ok(found)
 }

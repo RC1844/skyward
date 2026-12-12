@@ -111,6 +111,20 @@ fn table() -> Result<Vec<Entry>> {
     Ok(out)
 }
 
+/// The partitions a phone without slots mounts as filesystems, in the order
+/// its table names them: those that reach a device of its own, the ones a
+/// volume manager takes excepted.
+pub fn mountable() -> Result<Vec<Entry>> {
+    let mut seen = std::collections::BTreeSet::new();
+    Ok(table()?
+        .into_iter()
+        .filter(|e| !e.device.starts_with("/devices/") && e.mount_point.starts_with('/'))
+        .filter(|e| e.filesystem != "emmc" && e.filesystem != "auto")
+        .filter(|e| device(e).is_ok())
+        .filter(|e| seen.insert(e.mount_point.clone()))
+        .collect())
+}
+
 /// What the phone's own table says about `mount_point`.
 pub fn read(mount_point: &str) -> Result<Vec<Entry>> {
     Ok(table()?.into_iter().filter(|e| e.mount_point == mount_point).collect())

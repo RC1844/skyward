@@ -464,6 +464,10 @@ pub fn targets(kind: ImageKind, named: Option<&str>, dir: &Path, logical: &[Stri
             for name in kind.partitions() {
                 if slotted(name)? {
                     found.push(Target { name: name.to_string(), place: Place::Slotted });
+                } else if dir.join(name).exists() {
+                    // A phone without slots keeps the partition of its own,
+                    // once, and the image goes into it as it is.
+                    found.push(Target { name: name.to_string(), place: Place::Single });
                 }
             }
             if let Some(first) = named.and_then(|named| found.iter().position(|t| t.name == named)) {
@@ -482,6 +486,9 @@ pub fn targets(kind: ImageKind, named: Option<&str>, dir: &Path, logical: &[Stri
                     found.push(Target { name: named.to_string(), place: Place::Slotted });
                 } else if logical.iter().any(|name| name == named) {
                     found.push(Target { name: named.to_string(), place: Place::Logical });
+                } else if dir.join(named).exists() {
+                    // A phone without slots keeps the partition of its own.
+                    found.push(Target { name: named.to_string(), place: Place::Single });
                 }
             }
             if matches!(kind, ImageKind::Filesystem(_)) {
