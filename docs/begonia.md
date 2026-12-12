@@ -14,16 +14,16 @@
 | # | 工作包 | 状态 | 证据 |
 | --- | --- | --- | --- |
 | A | 引导镜像 v0–v2 与 gzip ramdisk、打包器 | ✅ 完成 | 提交 `6958cc1`；§4 的逐字段校验 |
-| B | 显示（fbdev 后端 + 背光 leds 回落） | 🟡 代码完、待真机 | `crates/skyward-ui/src/display.rs`；`cargo check --target aarch64-linux-android` 通过 |
+| B | 显示（fbdev 后端 + 背光 leds 回落） | 🟡 后端已验、观感待确认 | 提交 `44eb4e3`/`5b220c6`；fb0 选中、帧已进可见窗口 |
 | C | 触摸与唤醒 | ⬜ 待真机 | 内建 NVT 驱动直出，0.5.2 现成能力 |
 | D | 振动（vibrator sysfs 后端） | 🟡 代码完、待真机 | `crates/skyward/src/haptics.rs`；sysfs 语义已实测（§5） |
-| E | SD 卡（`Place::Card` + utf8 挂载） | 🟡 代码完、待真机 | 提交 `54132f1`/`b91a9e2`；内核 `CONFIG_NLS_UTF8=y` 已在真机确认 |
+| E | SD 卡（`Place::Card` + utf8 挂载） | 🟡 挂载与中文已验 | 提交 `54132f1`/`b91a9e2`；`/mnt/card` 列出 `.八字`、`文档` |
 | F | MTP（内核 `mtp.gs` 端口） | 🟡 代码完、待真机 | 提交 `048f8c9`；内核 `usb_f_mtp` 已加载，`/dev/mtp_usb` 待建 |
 | G | 非 A/B 与 MTK 分区（启动路径、fstab 扫描、BCB、metadata 容错） | 🟡 启动路径已通 | 提交 `b61eeeb`/`82056ad`；挂载页仍会报 not an A/B phone |
 | H | 密钥链与解密（keymaster 4.0 HIDL / fscrypt v1） | ⬜ stretch | 不在本轮验收内 |
 | I | `devices/begonia.toml` | ✅ 完成 | `cargo test -p skyward-config` 29 项通过 |
 | J | 镜像产物与静态校验 | ✅ 完成 | §4，`target/begonia/skyward-begonia.img` |
-| K | 真机验证（P3 清单，adb 推送不刷机） | ⬜ 阻塞 | adb 报 offline，需重启一次 recovery |
+| K | 真机验证（P3 清单） | 🟡 进行中（已刷一次镜像） | 见 §5，A-only/挂载/属性/显示/SD 中文已 ✅ |
 | L | 文档 / CI / 按子系统提交 | 🟡 大部分完成 | 提交 `a012b08`；README 双语表、DEVICE-CONFIG、NEW-DEVICE-PLAN、CI 放行无 `[stock]` 机型 |
 
 ## 2. 这台机的事实（每条注明出处）
@@ -201,26 +201,26 @@ skyward-pack recovery --stock <stock> \
 
 ## 5. 真机验证记录
 
-不刷机；`adb push` 到 `/system/bin/recovery` 与 `/skyward/device.toml` 后
-`setprop ctl.stop/start recovery` 迭代。
+> **2026-12-12 08:00 首次刷机验证（fastboot flash recovery，镜像 `c025b8bd…`）**
+> 新镜像启动成功：`begonia 0.5.2 recovery up`，A-only 启动路径走通。
 
-| 项目 | 结果 | 证据 / 备注 |
+| 项目 | 结果 | 证据 |
 | --- | --- | --- |
-| 振动 sysfs 语义 | ✅ 已探明 | `duration` 只写（读回 I/O error）；写 `activate=1` 后驱动在约 `duration` 后自行清 0 |
-| 背光路径 | ✅ 已探明 | 无 `/sys/class/backlight`，`leds/lcd-backlight` 0–2047 |
-| 触摸设备 | ✅ 已探明 | `event2` = `NVTCapacitiveTouchScreen`，驱动内建 |
-| 内核 MTP 功能 | ✅ 已探明 | `usb_f_mtp` 已加载；gadget 现为 ffs.* |
-| 显示/背光 | ⬜ 待验 | 新二进制已编好 |
-| 触摸与唤醒 | ⬜ 待验 | |
-| 振动（强度/脉宽） | ⬜ 待验 | |
-| SD 卡中文名 | ⬜ 待验 | 未实现 |
-| 从卡安装 zip | ⬜ 待验 | 未实现 |
-| 备份 / 恢复（`extm` 已跳过） | ⬜ 待验 | |
-| 清除 / 终端 | ⬜ 待验 | |
-| MTP 拷贝 | ⬜ 待验 | 未实现 |
-| 解密 | ⬜ 不在本轮 | |
+| A-only 启动 | ✅ | `not an A/B phone: its own partitions are used as its table has them` |
+| 分区挂载 | ✅ | `system is mounted on /mnt/system`、`vendor is mounted on /vendor`、`persist is mounted on /mnt/vendor/persist` |
+| 已安装系统属性 | ✅ | `ro.build.version.release is the installed system's 11`、`security_patch 2022-04-01` |
+| 显示后端选择 | ✅ | `display /dev/graphics/fb0: 1080x2340 … 4352 bytes a row, 32 bits a pixel … red first` |
+| 画面进到可见窗口 | ✅（修复后） | 原先帧写在第二块缓冲、面板窗口在 0 行 → 黑屏；改成写到驱动当前窗口后，帧缓冲第 0 段约 10 MB 非零、每一带都有内容 |
+| SD 卡挂载 | ✅ | `card mmcblk0p1 shown at /mnt/card as vfat` |
+| SD 卡中文名 | ✅ | `ls /mnt/card` 直接列出 `.八字`、`文档`、`AOA - 심쿵해 (怦然心动 )` |
+| 卡在重进服务后仍在 | ✅ | `card is shown still at /mnt/card`（不再 EBUSY） |
+| MTP | 🟡 | 内核 function 被绑定过；但 `offer_storage` 要求 /data 已打开，而解密未做 → 没有可提供的存储；另 MTP 线程遇到 ECANCELED 会退出 |
+| 触摸 / 振动 / 备份 / 安装 | ⬜ | 尚未测（见下） |
 
-> 2026-12-12 凌晨起：真机 `adb` 一直报 `offline`（USB 枚举在、adbd 不应答），需整机重启一次
+> 踩坑：`/system/bin/recovery <子命令>` 会按 argv[0] 当成「启动 recovery 服务」，
+> 结果是第二个实例抢 fb/input 并 panic，机器从 USB 掉了。跑 CLI 要先把二进制放成
+> `/tmp/skyward`，再 `/tmp/skyward haptic …`。
+
 
 ## 6. 继承自社区的关键结论
 
