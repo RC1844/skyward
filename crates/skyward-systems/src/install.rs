@@ -138,18 +138,18 @@ mod sys {
     /// mounted yet, as the recovery keeps it.
     pub fn metadata() -> Result<()> {
         let at = Path::new(METADATA);
-        if !skyward_block::mount::is_mount_point(at)? {
-            let device = by_name().join("metadata");
-            // A phone without a metadata partition keeps no state of a second
-            // system: there is nothing there to read, and nothing to fail on.
-            if !device.exists() {
-                return Ok(());
-            }
-            skyward_block::mount::mount_ro(&device, at)?;
+        if skyward_block::mount::is_mount_point(at)? {
+            return Ok(());
+        }
+        let device = by_name().join("metadata");
+        // A phone whose metadata partition holds no filesystem keeps no state
+        // of a second system: there is nothing there to read, and nothing to
+        // fail on.
+        if !device.exists() || skyward_block::mount::mount_ro(&device, at).is_err() {
+            return Ok(());
         }
         Ok(())
     }
-
     /// Run `work` with /metadata writable, and leave it read-only after.
     fn writable<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
         metadata()?;
