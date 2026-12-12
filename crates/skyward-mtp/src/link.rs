@@ -41,7 +41,15 @@ impl Link {
     /// Say that this thread serves the function, so that the phone may wake
     /// it out of the read it waits in.
     pub fn serving_here(&self) {
-        // The kernel's port is woken through the pipe it was opened with.
+        if let Link::Kernel(p) = self {
+            p.serving_here();
+        }
+    }
+
+    /// Wake the thread serving the kernel's function out of the read it waits
+    /// in, where that is the one served.
+    pub fn wake() {
+        kernel::Port::wake();
     }
 
     pub fn enabled(&self) -> bool {

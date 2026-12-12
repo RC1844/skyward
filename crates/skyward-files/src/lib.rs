@@ -270,7 +270,11 @@ fn give(into: &Path, ownership: Ownership) -> Result<Give> {
     if ownership == Ownership::Kept {
         return Ok(Give::Original(keeps));
     }
-    ensure!(keeps.owner, "{} is on a filesystem that keeps no owners to give what is made there", into.display());
+    // A filesystem that keeps no owners, as the card's does, takes what is
+    // made on it as the filesystem makes it: there is nothing to give.
+    if !keeps.owner {
+        return Ok(Give::Original(keeps));
+    }
     let folder = fs::metadata(into).with_context(|| format!("look at {}", into.display()))?;
     let mode = (ownership == Ownership::Shared).then_some(folder.mode() & 0o7777);
     Ok(Give::Folder(Like { uid: folder.uid(), gid: folder.gid(), label: label(into)?, mode }))

@@ -16,6 +16,9 @@ use anyhow::{Context, Result};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Where the kernel's MTP function is met once init has made it.
@@ -29,6 +32,38 @@ const APPEAR: Duration = Duration::from_secs(10);
 
 /// One transfer the kernel hands over, which it caps at its own buffer.
 const BULK: usize = 16 * 1024;
+
+
+/// The thread serving the function, which a signal wakes out of the read it
+/// waits in: the kernel's own read waits in the driver and ignores being
+/// told not to block.
+static SERVING: AtomicU64 = AtomicU64::new(0);
+
+/// Set once the signal that wakes the thread is the one handled.
+static HANDLED: Once = Once::new();
+
+/// Handle the signal that wakes the serving thread, with none of the flags
+/// that would have the read it interrupts started again.
+fn install() -> Result<()> {
+    let mut failed = None;
+    HANDLED.call_once(|| {
+        extern "C" fn nothing(_: libc::c_int) {}
+        // Safety: the handler does nothing, and the action is one the kernel
+        // fills in as the call asks.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        let handler: extern "C" fn(libc::c_int) = nothing;
+        action.sa_sigaction = handler as usize;
+        action.sa_flags = 0;
+        unsafe { libc::sigemptyset(&mut action.sa_mask) };
+        if unsafe { libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()) } < 0 {
+            failed = Some(io::Error::last_os_error());
+        }
+    });
+    match failed {
+        Some(e) => Err(e).context("handle the signal that wakes the MTP thread"),
+        None => Ok(()),
+    }
+}
 
 /// The most a dataset container takes, as the responder takes them.
 const DATASET_MAX: u64 = 512 * 1024;
@@ -87,8 +122,12 @@ impl Port {
     /// with.
     pub fn open(wake: RawFd) -> Result<Port> {
         let start = Instant::now();
+        install()?;
         let node = loop {
-            match OpenOptions::new().read(true).write(true).open(NODE) {
+            // The node is read without waiting in it: the phone's wake pipe
+            // is waited on beside it, and a read that blocks would not hear
+            // it.
+            match OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(NODE) {
                 Ok(node) => break node,
                 Err(_) if start.elapsed() < APPEAR => {
                     // init makes the function at `on fs`, and the node comes
@@ -99,6 +138,24 @@ impl Port {
             }
         };
         Ok(Port { node, wake, pending: Vec::new() })
+    }
+
+    /// Say that this thread is the one serving the function, so that the
+    /// phone may wake it out of the read it waits in.
+    pub fn serving_here(&self) {
+        // Safety: nothing is read of the thread's own state here, only the
+        // number the call answers with.
+        SERVING.store(unsafe { libc::pthread_self() } as u64, Ordering::Relaxed);
+    }
+
+    /// Ask the thread serving the function to come back to the phone: the
+    /// read it waits in ends with the signal, and what the phone asked is
+    /// taken up before the next one.
+    pub fn wake() {
+        let tid = SERVING.load(Ordering::Relaxed);
+        if tid != 0 {
+            unsafe { libc::pthread_kill(tid as libc::pthread_t, libc::SIGUSR1) };
+        }
     }
 
     /// Whether the computer has configured the function. The kernel's node
@@ -145,6 +202,7 @@ impl Port {
         let mut buf = vec![0u8; BULK];
         match (&self.node).read(&mut buf) {
             Ok(0) => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
             Ok(n) => {
                 buf.truncate(n);
                 Ok(Some(buf))

@@ -251,6 +251,14 @@ impl Transfer {
     /// goes on.
     fn offer(&mut self, top: Option<&Path>, lang: Lang) -> Result<()> {
         if top != self.offered.as_deref() {
+            // The card is mounted read-only while the pages only read it: a
+            // computer that writes into it is given it writable, and it goes
+            // back to read-only when it lets it go.
+            if top == Some(Path::new(CARD)) {
+                skyward_block::mount::remount_writable(Path::new(CARD), true).context("make the card writable for the computer")?;
+            } else if self.offered.as_deref() == Some(Path::new(CARD)) {
+                let _ = skyward_block::mount::remount_writable(Path::new(CARD), false);
+            }
             let description = skyward_ui::fmt::storage_name(lang).into();
             let storage = top.map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description });
             self.service.offer(storage)?;

@@ -137,6 +137,9 @@ impl Service {
         let _ = skyward_sys::kmsg(&format!("mtp: the computer is offered {:?}", storage.as_ref().map(|s| s.top.display().to_string())));
         let (done, given) = mpsc::channel();
         self.stop.store(true, Ordering::Relaxed);
+        // The kernel's read waits in the driver and ignores the wake pipe:
+        // a signal ends it, and what the phone asked is taken up.
+        Link::wake();
         self.send(Message::Offer(storage, done))?;
         given.recv_timeout(GIVE_BACK).map_err(|_| anyhow!("the MTP thread has not let go of the storage"))
     }
@@ -284,11 +287,14 @@ fn session(port: &mut Link, r: &mut Responder, mail: &mut Mailbox) -> Result<End
         let tail = bytes.get(at..).unwrap_or_default();
         if let Some(header) = Header::read(tail) {
             if header.kind == container::COMMAND {
+                let _ = kmsg(&format!("mtp: {:#06x} and another command {:#06x} came together", cmd.code, header.code));
                 left = tail.to_vec();
             } else {
+                let _ = kmsg(&format!("mtp: {:#06x} carries a data phase of {:#06x}, {} bytes", cmd.code, header.code, header.length));
                 port.set_pending(tail);
             }
         } else if !tail.is_empty() {
+            let _ = kmsg(&format!("mtp: {:#06x} left {} bytes that are no container", cmd.code, tail.len()));
             port.set_pending(tail);
         }
         let _ = kmsg(&format!("mtp: {:#06x} with {:?} in {} bytes", cmd.code, cmd.params, bytes.len()));
