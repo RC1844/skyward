@@ -940,17 +940,26 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
             Ok(other) => bail!("a script waiting to be agreed to was told {other:?}"),
         }
     }
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+    // A phone without slots writes an install into the partitions of its
+    // own, and has one recovery partition: the hold is of the slots'
+    // recovery partitions, so there is none to make there.
+    let slot = skyward_vab::current_slot()?;
     extract_script()?;
     shell_at_sbin()?;
-    let kept = hold(ctx, slot)?;
+    let kept = match slot {
+        Some(slot) => hold(ctx, slot)?,
+        None => {
+            let _ = kmsg("install: a phone without slots has no recovery partition held aside");
+            None
+        }
+    };
     installed_boot_set()?;
     detach_once(ctx)?;
     // While an update is in flight, the slot's partitions in super are its
     // and stay unmapped.
-    let mapped = match skyward_vab::snapshot_state()? {
-        SnapshotState::None => skyward_vab::map_slot(slot)?,
-        state => {
+    let mapped = match (skyward_vab::snapshot_state()?, slot) {
+        (SnapshotState::None, Some(slot)) => skyward_vab::map_slot(slot)?,
+        (state, _) => {
             let _ = kmsg(&format!("install: the slot's partitions stay unmapped while an update is in flight ({state:?})"));
             SlotMaps::default()
         }
