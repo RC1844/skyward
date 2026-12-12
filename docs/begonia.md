@@ -215,7 +215,12 @@ skyward-pack recovery --stock <stock> \
 | SD 卡中文名 | ✅ | `ls /mnt/card` 直接列出 `.八字`、`文档`、`AOA - 심쿵해 (怦然心动 )` |
 | 卡在重进服务后仍在 | ✅ | `card is shown still at /mnt/card`（不再 EBUSY） |
 | MTP | 🟡 | 内核 function 被绑定过；但 `offer_storage` 要求 /data 已打开，而解密未做 → 没有可提供的存储；另 MTP 线程遇到 ECANCELED 会退出 |
-| 触摸 / 振动 / 备份 / 安装 | ⬜ | 尚未测（见下） |
+| 触摸 | ✅ | 向 `/dev/input/event2` 注入一次按下/抬起（`sendevent`），页面随即切换（帧差 53,717/104,986 采样） |
+| 振动 | ✅ | `/tmp/skyward haptic --position 0.8` → “played the click at 0.811 of the full strength, 30 ms long”；`brightness` 1659 = 0.811×2047，`activate` 由驱动自行回 0 |
+| 通道顺序 | ✅（修复后） | 先按红在低字节写：蓝色强调 `#3482FF` 出来是橙色 `#ff8234`；驱动报 red@0/blue@16 但面板按蓝先扫，改成蓝先写后强调色完全对 |
+| MTP 切换 | ✅（修复后） | 切 `mtp,adb` 后 adb 会掉：stock 的 init 只为 `sys.usb.config=adb` 起 adbd，切走时没停，端点随旧 function 失效；改为 none 时 `stop adbd`、绑定时再起 |
+| MTP 存储 | 🟡 代码就绪 | /data 未打开时提供 `/mnt/card`，打开后切回内部存储（`daf2b49`） |
+| 备份 / 安装 | ⬜ | 尚未跑（需要 UI 走完流程） |
 
 > 踩坑：`/system/bin/recovery <子命令>` 会按 argv[0] 当成「启动 recovery 服务」，
 > 结果是第二个实例抢 fb/input 并 panic，机器从 USB 掉了。跑 CLI 要先把二进制放成
