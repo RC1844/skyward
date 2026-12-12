@@ -620,14 +620,22 @@ fn look_for_removable(
         *seen = Some(drive.disk.clone());
         return Ok(None);
     }
-    let shown = match usb::show(&drive, Path::new(at), true) {
-        Ok((part, filesystem)) => {
-            skyward_sys::kmsg(&format!("{what} {part} shown at {at} as {filesystem}"))?;
-            Ok(())
-        }
-        Err(e) => {
-            skyward_sys::kmsg(&format!("{what} {} not shown: {e:#}", drive.disk))?;
-            Err(format!("{e:#}"))
+    // A recovery started again finds the drive still shown where the run
+    // before left it, and mounting it anew would fail: it is taken as
+    // shown.
+    let shown = if skyward_block::mount::is_mount_point(Path::new(at))? {
+        skyward_sys::kmsg(&format!("{what} is shown still at {at}"))?;
+        Ok(())
+    } else {
+        match usb::show(&drive, Path::new(at), true) {
+            Ok((part, filesystem)) => {
+                skyward_sys::kmsg(&format!("{what} {part} shown at {at} as {filesystem}"))?;
+                Ok(())
+            }
+            Err(e) => {
+                skyward_sys::kmsg(&format!("{what} {} not shown: {e:#}", drive.disk))?;
+                Err(format!("{e:#}"))
+            }
         }
     };
     let told = match &shown {
@@ -1329,7 +1337,7 @@ impl<'a> Pages<'a> {
             surface.present(&Canvas::new(w, h))?;
             surface.settle()?;
         }
-        eprintln!("display {}", surface.describe());
+        skyward_sys::kmsg(&format!("display {}", surface.describe()))?;
         let inputs = Inputs::open(w, h, cfg.touch.writes.clone())?;
         let started = Instant::now();
         let control = Control::open()?;

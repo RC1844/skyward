@@ -560,7 +560,15 @@ fn bring_up(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>, found: Result<k
     // The drivers ask for their firmware by name, and the kernel looks only
     // in folders of its own unless told to pass on what it does not find
     // there to ueventd, which looks in the recovery's firmware folders.
-    std::fs::write(FIRMWARE_FALLBACK, "1").with_context(|| format!("write 1 to {FIRMWARE_FALLBACK}"))?;
+    match std::fs::write(FIRMWARE_FALLBACK, "1") {
+        Ok(()) => {}
+        // A kernel that keeps no such switch asks no firmware of ueventd, and
+        // the recovery still comes up without it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            skyward_sys::kmsg(&format!("no firmware switch to fall back on: {e}"))?;
+        }
+        Err(e) => return Err(e).with_context(|| format!("write 1 to {FIRMWARE_FALLBACK}")),
+    }
     if let Some(firmware) = &cfg.firmware {
         mount_firmware(&firmware.partition)?;
     }

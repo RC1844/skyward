@@ -85,10 +85,19 @@ fn by_hardware(names: &mut [String], hardware: Option<&str>) {
     names.sort_by_key(|name| own.as_deref() != Some(name.as_str()));
 }
 
+/// The recovery's own table, which the phone's stock recovery carries in
+/// the ramdisk beside the recovery itself: it says where the phone's
+/// partitions are mounted, and is read where the vendor partition cannot be
+/// reached to read the phone's own table from it.
+const RECOVERY: &str = "/system/etc/recovery.fstab";
+
 /// Every entry of the phone's own tables, read from wherever they are.
 fn table() -> Result<Vec<Entry>> {
     let hardware = hardware();
     let mut out = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(RECOVERY) {
+        out.extend(entries(&text));
+    }
     for folder in FOLDERS {
         for file in tables(Path::new(folder), hardware.as_deref()) {
             let text = match std::fs::read_to_string(&file) {

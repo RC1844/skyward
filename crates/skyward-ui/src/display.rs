@@ -118,7 +118,6 @@ pub mod fb {
     /// address, the last takes its value.
     const GET_VSCREENINFO: libc::c_ulong = 0x4600;
     const GET_FSCREENINFO: libc::c_ulong = 0x4602;
-    const PAN_DISPLAY: libc::c_ulong = 0x4606;
     const BLANK: libc::c_ulong = 0x4611;
 
     // The values fb_blank takes (linux/fb.h).
@@ -217,10 +216,6 @@ pub mod fb {
         stride: usize,
         /// Whether a pixel is written the other way round, blue first.
         swap: bool,
-        /// How many frames the memory holds one below the other, of the two
-        /// this shows in turn at most, and the one the next frame goes into.
-        frames: u32,
-        back: u32,
         power: Power,
         summary: String,
     }
@@ -241,7 +236,7 @@ pub mod fb {
             ensure!(len >= stride * var.yres as usize, "{path} maps {len} bytes for {} rows", var.yres);
             let map = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0) };
             ensure!(map != libc::MAP_FAILED, "map {path}: {}", std::io::Error::last_os_error());
-            let frames = (var.yres_virtual / var.yres).clamp(1, 2);
+            let frames = (var.yres_virtual / var.yres).max(1);
             // A pixel written red first of all is the canvas already; one
             // written blue first of all is the canvas with the two swapped.
             let swap = var.red.offset > var.blue.offset;
@@ -256,7 +251,7 @@ pub mod fb {
                 if swap { "blue" } else { "red" }
             );
             eprintln!("framebuffer {summary}");
-            Ok(FbSurface { file, map: map.cast(), len, w: var.xres, h: var.yres, stride, swap, frames, back: 0, power: Power::On, summary })
+            Ok(FbSurface { file, map: map.cast(), len, w: var.xres, h: var.yres, stride, swap, power: Power::On, summary })
         }
 
         pub fn describe(&self) -> &str {
@@ -304,16 +299,14 @@ pub mod fb {
             Ok(())
         }
 
-        /// Show the frame `at` rows into the memory, the first one being the
-        /// frame at no offset.
-        fn window(&mut self, at: u32) -> Result<()> {
+
+        /// The row the panel's window starts on, as the driver has it: these
+        /// kernels take no new window from this side, and a frame written
+        /// anywhere but there is never seen.
+        fn shown_row(&self) -> Result<u32> {
             let mut var = VarInfo::default();
-            ioctl(self.file.as_raw_fd(), GET_VSCREENINFO, &mut var).context("read the mode to show in")?;
-            var.yoffset = at;
-            // FB_ACTIVATE_NOW: the new window is taken at once.
-            var.activate = 0;
-            ioctl(self.file.as_raw_fd(), PAN_DISPLAY, &mut var).context("show the frame")?;
-            Ok(())
+            ioctl(self.file.as_raw_fd(), GET_VSCREENINFO, &mut var).context("read the row the panel shows")?;
+            Ok(var.yoffset)
         }
     }
 
@@ -328,9 +321,8 @@ pub mod fb {
             (self.w, self.h)
         }
 
-        /// The canvas goes into the frame the display is not showing, and the
-        /// window is moved onto it: the panel reads its own frame while this
-        /// one is written.
+        /// The canvas goes into the frame the panel shows, from the row its
+        /// window starts on.
         fn present(&mut self, canvas: &Canvas) -> Result<()> {
             if (canvas.w, canvas.h) != (self.w, self.h) {
                 return Err(anyhow!("a {}x{} frame is not the {}x{} the display shows", canvas.w, canvas.h, self.w, self.h));
@@ -339,7 +331,7 @@ pub mod fb {
                 self.light()?;
             }
             let width = self.w as usize * 4;
-            let top = (self.back * self.h) as usize;
+            let top = self.shown_row()? as usize;
             for y in 0..self.h as usize {
                 let src = &canvas.data[y * width..(y + 1) * width];
                 let at = (top + y) * self.stride;
@@ -354,10 +346,6 @@ pub mod fb {
                 } else {
                     row.copy_from_slice(src);
                 }
-            }
-            if self.frames > 1 {
-                self.window(top as u32)?;
-                self.back = 1 - self.back;
             }
             Ok(())
         }
