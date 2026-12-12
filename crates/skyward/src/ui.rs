@@ -224,7 +224,8 @@ fn power(target: Target) -> Result<()> {
 /// of files in.
 struct Transfer {
     service: skyward_mtp::Service,
-    offered: bool,
+    /// The root the computer was given, and none while it is given nothing.
+    offered: Option<PathBuf>,
     zone: TimeZone,
 }
 
@@ -241,18 +242,18 @@ impl Transfer {
         };
         let service = skyward_mtp::Service::start(device, zone.clone())?;
         skyward_sys::usb::set_mtp(true);
-        Ok(Transfer { service, offered: false, zone: zone.clone() })
+        Ok(Transfer { service, offered: None, zone: zone.clone() })
     }
 
-    /// Offer internal storage, named for the computer in `lang`, or take it
+    /// Offer the storage `top` names, for the computer in `lang`, or take it
     /// back. Once this returns, nothing the computer had under way in it
     /// goes on.
-    fn offer(&mut self, offer: bool, lang: Lang) -> Result<()> {
-        if offer != self.offered {
+    fn offer(&mut self, top: Option<&Path>, lang: Lang) -> Result<()> {
+        if top != self.offered.as_deref() {
             let description = skyward_ui::fmt::storage_name(lang).into();
-            let storage = offer.then(|| skyward_mtp::Storage { top: PathBuf::from(skyward_crypto::data::SDCARD), description });
+            let storage = top.map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description });
             self.service.offer(storage)?;
-            self.offered = offer;
+            self.offered = top.map(Path::to_path_buf);
         }
         Ok(())
     }
@@ -271,7 +272,7 @@ impl Transfer {
 /// work can start, which the page is told otherwise.
 fn withhold(transfer: &mut Option<Transfer>, app: &mut App, now: u64) -> Result<bool> {
     let Some(t) = transfer else { return Ok(true) };
-    match t.offer(false, app.state.lang) {
+    match t.offer(None, app.state.lang) {
         Ok(()) => Ok(true),
         Err(e) => {
             skyward_sys::kmsg(&format!("file transfer kept internal storage: {e:#}"))?;
@@ -2507,7 +2508,17 @@ impl Pages<'_> {
         let kept = match &mut self.transfer {
             Some(t) if !t.service.running() => Err(anyhow!("the file transfer service ended")),
             Some(t) => {
-                let offer = self.app.state.data.storage_open() && self.eraser.is_none() && self.installer.is_none();
+                // The installed system's storage where it is open, and the
+                // card otherwise: a phone whose data partition stays closed
+                // has nothing else to hand the computer.
+                let top = if self.app.state.data.storage_open() {
+                    Some(Path::new(skyward_crypto::data::SDCARD))
+                } else if self.app.state.place_open(Place::Card) {
+                    Some(Path::new(CARD))
+                } else {
+                    None
+                };
+                let offer = if self.eraser.is_none() && self.installer.is_none() { top } else { None };
                 t.offer(offer, self.app.state.lang).and_then(|()| {
                     if &t.zone != self.app.state.zone() {
                         t.zone = self.app.state.zone().clone();

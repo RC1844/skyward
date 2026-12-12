@@ -34,6 +34,9 @@ on property:sys.usb.config=mtp,adb && property:sys.usb.ffs.ready=1 && property:s
     write /config/usb_gadget/g1/UDC ${sys.usb.controller}
     setprop sys.usb.state ${sys.usb.config}
 
-# The stock rules take the first function off; this takes the second.
+# The stock rules take the first function off; this takes the second, and
+# stops adbd, whose endpoints go with the function: started again once the
+# port is set up, it writes its descriptors anew and answers.
 on property:sys.usb.config=none && property:sys.usb.configfs=1
+    stop adbd
     rm /config/usb_gadget/g1/configs/b.1/f2
