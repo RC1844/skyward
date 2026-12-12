@@ -220,6 +220,8 @@ skyward-pack recovery --stock <stock> \
 | 通道顺序 | ✅（修复后） | 先按红在低字节写：蓝色强调 `#3482FF` 出来是橙色 `#ff8234`；驱动报 red@0/blue@16 但面板按蓝先扫，改成蓝先写后强调色完全对 |
 | MTP 切换 | ✅（修复后） | 切 `mtp,adb` 后 adb 会掉：stock 的 init 只为 `sys.usb.config=adb` 起 adbd，切走时没停，端点随旧 function 失效；改为 none 时 `stop adbd`、绑定时再起 |
 | MTP 存储 | 🟡 代码就绪 | /data 未打开时提供 `/mnt/card`，打开后切回内部存储（`daf2b49`） |
+| 黑屏根因 | ✅ 已定位并修复 | `FBIOBLANK(POWERDOWN)` 把 MTK primary display 置 `State=Sleep`，之后 `UNBLANK` 不恢复 → 背光亮、内容全黑；`/proc/mtkfb` 可读 `State`；改为 fbdev 永不 blank（`fc94eb0`） |
+| 熄屏/唤醒 | ✅（修复后） | 电源键关屏：背光 0、`State=Alive`；再按一次：背光 205、画面完整保留（白卡带 396-830 / 864-1628 / 1662-2274） |
 | 唤醒 | ✅（修复后） | 熄屏 90 s 后注入一次触摸，背光 0→205、画面恢复；电源键同样能点亮（注入 `KEY_POWER` 到 event1 已验证） |
 | 备份 / 安装 | ⬜ | 尚未跑（需要 UI 走完流程） |
 
