@@ -166,6 +166,7 @@ impl Port {
                 Ready::Command => {}
             }
             if let Some(bytes) = self.transfer()? && !bytes.is_empty() {
+                let _ = skyward_sys::kmsg(&format!("mtp: a command transfer of {} bytes", bytes.len()));
                 return Ok(Next::Command(bytes));
             }
         }
@@ -209,7 +210,15 @@ impl Port {
     /// Read the data a command brings as a dataset: its header, and the
     /// payload after it, handed to `sink` whole.
     pub fn receive_dataset(&mut self, stop: &mut dyn FnMut() -> bool, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<(u64, Option<io::Error>), Halt> {
-        let first = self.first_piece(stop)?;
+        let first = match self.first_piece(stop) {
+            Ok(bytes) => bytes,
+            // The kernel's function takes an object's contents into a file of
+            // its own, and is asked for a command's data phase here where it
+            // does not carry one: the read says so, and the command is
+            // answered as one that came with nothing.
+            Err(Halt::Aborted(e)) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => return Ok((0, None)),
+            Err(halt) => return Err(halt),
+        };
         let Some(header) = Header::read(&first).filter(|h| h.kind == container::DATA) else {
             self.halt();
             return Err(Halt::Aborted(io::Error::new(
@@ -234,6 +243,7 @@ impl Port {
             return Err(Halt::Aborted(io::Error::new(io::ErrorKind::InvalidData, "the data came without a body")));
         }
         let payload = &bytes[dataset::HEADER..end];
+        let _ = skyward_sys::kmsg(&format!("mtp: a dataset came with {} bytes, {} after its header", bytes.len(), payload.len()));
         let failed = sink(payload).err();
         Ok((payload.len() as u64, failed))
     }
@@ -280,12 +290,27 @@ impl Port {
         Ok((initial as u64 + rest, None))
     }
 
-    /// The data phase of a command, as one transfer.
+    /// The data phase of a command: its header, which the kernel writes in
+    /// front of the contents of a file, and the dataset as that file.
     pub fn send_data(&mut self, code: u16, transaction: u32, payload: &[u8], _stop: &mut dyn FnMut() -> bool) -> Result<(), Halt> {
-        let mut bytes = Vec::with_capacity(dataset::HEADER + payload.len());
-        bytes.extend_from_slice(&dataset::data_header(code, transaction, payload.len() as u64));
-        bytes.extend_from_slice(payload);
-        self.whole(&bytes)
+        // The kernel's function moves what a file holds and writes the header
+        // itself: the dataset waits in a file of memory for the moment.
+        let fd = unsafe { libc::memfd_create(c"mtp-dataset".as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(Halt::Failed(io::Error::last_os_error()));
+        }
+        let mut file = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+        let written = file.write_all(payload);
+        if let Err(e) = written {
+            return Err(Halt::Failed(e));
+        }
+        let mut range = FileRange { fd: file.as_raw_fd(), offset: 0, length: payload.len() as i64, command: code, transaction };
+        // Safety: the structure and the file it names live for the call.
+        let r = unsafe { libc::ioctl(self.node.as_raw_fd(), SEND_FILE_WITH_HEADER, &mut range) };
+        if r < 0 {
+            return Err(Halt::Failed(io::Error::last_os_error()));
+        }
+        Ok(())
     }
 
     /// A response, which fits in a transfer.
@@ -328,9 +353,16 @@ impl Port {
                 // not sent, and the session ends where it is.
                 return Err(Halt::Stopped);
             }
+            if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                // The function went away with the computer that was reading.
+                return Err(Halt::Disconnected);
+            }
             match (&self.node).write(&bytes[at..]) {
                 Ok(0) => return Err(Halt::Disconnected),
-                Ok(n) => at += n,
+                Ok(n) => {
+                    at += n;
+                    let _ = skyward_sys::kmsg(&format!("mtp: wrote {n} bytes, {at} of {}", bytes.len()));
+                }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(halt(e)),

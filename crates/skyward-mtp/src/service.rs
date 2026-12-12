@@ -78,12 +78,16 @@ pub struct Service {
 impl Service {
     /// Set the MTP function up and serve it: init can bind it from now on,
     /// and the computer finds no storage until one is offered.
-    pub fn start(device: Device, zone: TimeZone) -> Result<Service> {
+    pub fn start(device: Device, zone: TimeZone, storage: Option<Storage>) -> Result<Service> {
         let (messages, asked) = worker::telling().context("make the MTP thread's wake pipe")?;
         let port = Link::open(asked.fd())?;
         let kernel = port.is_kernel();
         let stop = Arc::new(AtomicBool::new(false));
-        let responder = Responder::new(device, zone, stop.clone());
+        // The storage is offered before the function is bound: a computer
+        // that opens a session the moment it is bound asks what is there,
+        // and finds nothing unless this side already knows.
+        let mut responder = Responder::new(device, zone, stop.clone());
+        responder.offer(storage).context("offer the storage")?;
         let mail = Mailbox { asked, pending: VecDeque::new(), stop: stop.clone() };
         // The property init waits for, and binds the function on: the
         // kernel's own function is bound where the node is opened, and one
@@ -270,6 +274,7 @@ fn session(port: &mut Link, r: &mut Responder, mail: &mut Mailbox) -> Result<End
         if !tail.is_empty() {
             port.set_pending(tail);
         }
+        let _ = kmsg(&format!("mtp: {:#06x} with {} params in {} bytes", cmd.code, cmd.params.len(), bytes.len()));
         transaction = cmd.transaction;
         match answer(port, r, mail, &cmd) {
             Ok(()) => {}
@@ -330,6 +335,7 @@ fn answer(port: &mut Link, r: &mut Responder, mail: &mut Mailbox, cmd: &Command)
             reply
         }
     };
+    let _ = kmsg(&format!("mtp: {:#06x} answered {:#06x} {:?}", cmd.code, reply.code, reply.params));
     if let Some(why) = &reply.why {
         kmsg(&format!("mtp: {:#06x} answered {:#06x}: {why}", cmd.code, reply.code)).map_err(|e| Halt::Failed(io::Error::other(e)))?;
     }

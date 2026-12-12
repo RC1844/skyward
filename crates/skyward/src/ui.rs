@@ -231,7 +231,7 @@ struct Transfer {
 
 impl Transfer {
     /// Serve file transfer; the port offers it from when it next rests.
-    fn start(cfg: &DeviceConfig, info: &skyward_info::DeviceInfo, zone: &TimeZone) -> Result<Transfer> {
+    fn start(cfg: &DeviceConfig, info: &skyward_info::DeviceInfo, zone: &TimeZone, top: Option<&Path>) -> Result<Transfer> {
         let device = skyward_mtp::Device {
             manufacturer: cfg.device.brand.clone(),
             model: info.model.clone(),
@@ -240,7 +240,8 @@ impl Transfer {
             name: info.model.clone(),
             battery: Box::new(|| skyward_info::battery_now().ok().flatten().map(|b| b.level)),
         };
-        let service = skyward_mtp::Service::start(device, zone.clone())?;
+        let storage = top.map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description: skyward_ui::fmt::storage_name(Lang::Hans).into() });
+        let service = skyward_mtp::Service::start(device, zone.clone(), storage)?;
         skyward_sys::usb::set_mtp(true);
         Ok(Transfer { service, offered: None, zone: zone.clone() })
     }
@@ -264,6 +265,19 @@ impl Transfer {
         let switched = if rests { skyward_sys::usb::switch("adb", USB_TIMEOUT) } else { Ok(()) };
         let stopped = self.service.stop();
         switched.and(stopped)
+    }
+}
+
+/// What the computer is given when file transfer starts: the installed
+/// system's storage where it is open, and the card otherwise.
+fn offered_top(app: &App) -> Option<&'static Path> {
+    // The card is named from the first moment, before the pages have found
+    // it: a computer that opens a session as the function is bound else
+    // finds a device with nothing in it, and gives up before the card is up.
+    if app.state.data.storage_open() {
+        Some(Path::new(skyward_crypto::data::SDCARD))
+    } else {
+        Some(Path::new(CARD))
     }
 }
 
@@ -1450,7 +1464,7 @@ impl<'a> Pages<'a> {
         let port_at = Instant::now();
         let mut transfer: Option<Transfer> = None;
         if app.state.file_transfer {
-            match Transfer::start(cfg, &info, app.state.zone()) {
+            match Transfer::start(cfg, &info, app.state.zone(), offered_top(&app)) {
                 Ok(t) => transfer = Some(t),
                 Err(e) => {
                     skyward_sys::kmsg(&format!("file transfer did not start: {e:#}"))?;
@@ -3170,7 +3184,7 @@ impl Pages<'_> {
     fn file_transfer(&mut self, on: bool, now: u64) -> Result<()> {
         let rests = !self.fastboot && !self.sideloading;
         match (on, self.transfer.take()) {
-            (true, None) => match Transfer::start(self.cfg, &self.info, self.app.state.zone()) {
+            (true, None) => match Transfer::start(self.cfg, &self.info, self.app.state.zone(), offered_top(&self.app)) {
                 Ok(t) => {
                     self.transfer = Some(t);
                     if rests
