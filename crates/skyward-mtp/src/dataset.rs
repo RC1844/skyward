@@ -230,6 +230,19 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn a_command_is_read_out_of_a_transfer_that_goes_on_with_its_data() {
+        // One read of the kernel's node can carry a command and the start of
+        // the data it brings: the command is its header and parameters, and
+        // what follows belongs to the data phase.
+        let mut bytes = short(container::COMMAND, op::SEND_OBJECT_INFO, 7, &[1, 2]);
+        bytes.extend_from_slice(&data_header(op::SEND_OBJECT_INFO, 7, 4));
+        bytes.extend_from_slice(b"abcd tapped on");
+        let cmd = Command::read(&bytes).expect("a command and what came after it");
+        let at = HEADER + 4 * cmd.params.len();
+        assert_eq!(Header::read(&bytes[at..]).map(|h| (h.kind, h.code)), Some((container::DATA, op::SEND_OBJECT_INFO)), "what follows is the data phase's");
+    }
     #[test]
     fn numbers_and_strings_read_back_as_written() {
         let mut w = Writer::new();
