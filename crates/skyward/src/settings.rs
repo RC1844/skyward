@@ -78,16 +78,13 @@ fn with_place<T>(place: Option<&Path>, work: impl FnOnce(&Path) -> Result<T>) ->
 /// its partition read-only, and given back after.
 fn write_where<T>(folder: &Path, work: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     let open = writable(folder);
-    if !open {
-        if let Some(partition) = partition_of(folder) {
-            mount::remount_writable(&partition, true).with_context(|| format!("make {} writable", partition.display()))?;
-        }
+    let partition = partition_of(folder);
+    if !open && let Some(partition) = &partition {
+        mount::remount_writable(partition, true).with_context(|| format!("make {} writable", partition.display()))?;
     }
     let done = fs::create_dir_all(folder).with_context(|| format!("make {}", folder.display())).and_then(|()| work(folder));
-    if !open {
-        if let Some(partition) = partition_of(folder) {
-            let _ = mount::remount_writable(&partition, false);
-        }
+    if !open && let Some(partition) = &partition {
+        let _ = mount::remount_writable(partition, false);
     }
     done
 }
