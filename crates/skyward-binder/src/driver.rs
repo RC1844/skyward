@@ -20,6 +20,38 @@ const DEVICE: &str = "/dev/binder";
 /// and the node inside it.
 const HARDWARE: [&str; 2] = ["/dev/hwbinder", "/dev/binderfs/hwbinder"];
 
+/// Make the driver's own filesystem where the phone's init did not, as a
+/// recovery's does not: the nodes every program reaches its neighbours
+/// through are made on it, under the names the phone's own init gives them.
+///
+/// The filesystem is mounted once; a phone whose init already mounted it, or
+/// one whose kernel carries the nodes themselves, is left as it is.
+pub fn ensure() -> Result<()> {
+    const AT: &str = "/dev/binderfs";
+    const CONTROL: &str = "/dev/binderfs/binder-control";
+    if Path::new(DEVICE).exists() && Path::new(CONTROL).exists() {
+        return Ok(());
+    }
+    if !Path::new(CONTROL).exists() {
+        std::fs::create_dir_all(AT).with_context(|| format!("make {AT}"))?;
+        crate::mount_binderfs(AT)?;
+    }
+    for name in ["binder", "hwbinder", "vndbinder"] {
+        let at = Path::new(AT).join(name);
+        if at.exists() {
+            continue;
+        }
+        crate::make_binder_node(CONTROL, name).with_context(|| format!("make {}", at.display()))?;
+    }
+    for (name, at) in [("binder", DEVICE), ("hwbinder", "/dev/hwbinder")] {
+        let node = Path::new(AT).join(name);
+        if !Path::new(at).exists() && node.exists() {
+            std::os::unix::fs::symlink(&node, at).with_context(|| format!("point {at} at {}", node.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// The layout this crate speaks. The driver refuses a program that knows a
 /// different one.
 const PROTOCOL: i32 = 8;

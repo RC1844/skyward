@@ -534,6 +534,12 @@ fn load_modules(cfg: &DeviceConfig, names: &[String]) -> Result<Vec<PathBuf>> {
 #[cfg(target_os = "android")]
 fn bring_up(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>, found: Result<keys::Found>) -> Result<()> {
     let nodes = skyward_sys::ueventd::apply()?;
+    // A recovery mounts none of the driver its neighbors are reached
+    // through: the nodes the phone's own init makes are made here, before
+    // any program that talks over them starts.
+    if let Err(e) = skyward_binder::driver::ensure() {
+        skyward_sys::kmsg(&format!("the driver's nodes were not made: {e:#}"))?;
+    }
     skyward_sys::kmsg(&format!("{nodes} device nodes given the owner their phone describes"))?;
     // The phone's own table says where its partitions go, and they are
     // mounted before the installed system's properties are read: a phone
