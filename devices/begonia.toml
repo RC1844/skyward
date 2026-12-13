@@ -121,3 +121,10 @@ data_skipped = ["extm", "vendor/thh", "vendor/key_provisioning", "vendor/fpdata"
 # and a signed AVB footer of its own.
 #
 #   SHA-256 822b64fa7dd66f56f0e814fce499e52b61f9e7af69563620ffb81b35ed058bc4
+[settings]
+# The metadata partition holds no filesystem on this phone, and its own
+# builds keep nothing there: what the pages remember between starts is kept
+# where the phone's own recovery keeps its settings, on the persistent
+# partition, which its own table mounts and which outlasts a wipe of the
+# others. The folder is made on the first write.
+path = "/mnt/vendor/persist/skyward"

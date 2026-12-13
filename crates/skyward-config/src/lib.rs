@@ -65,6 +65,12 @@ pub struct DeviceConfig {
     /// libraries it needs.
     #[serde(default)]
     pub logd: Option<Logd>,
+    /// Where the recovery keeps what it must remember between starts, on a
+    /// phone whose metadata partition can hold nothing: the folder is made
+    /// on a partition the phone itself keeps, as its own recovery keeps its
+    /// settings on `/persist`.
+    #[serde(default)]
+    pub settings: Option<SettingsFolder>,
     /// Libraries of the phone's own partitions that the recovery's own
     /// library folder lacks, put there before the programs that use the
     /// phone's keys start.
@@ -582,6 +588,10 @@ impl DeviceConfig {
             let plain = path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
             ensure!(plain && !folder.is_empty(), "[backup] data_skipped: {folder} is not a path from the top of {DATA}");
         }
+        if let Some(settings) = &cfg.settings {
+            let path = Path::new(&settings.path);
+            ensure!(from_the_top(path) && path.file_name().is_some(), "[settings] path: {} is not an absolute folder", settings.path);
+        }
         if let Some(haptics) = &cfg.haptics {
             match (&haptics.resonance, &haptics.sysfs) {
                 (None, None) => bail!("[haptics] names neither the motor's resonant frequency file nor the vibrator's sysfs directory"),
@@ -1070,4 +1080,13 @@ mod tests {
         let nezha = DeviceConfig::parse(include_str!("../../../devices/nezha.toml")).unwrap();
         assert!(nezha.services[0].uses(Path::new("/vendor")), "its shell and its libraries are the vendor partition's");
     }
+}
+
+/// Where the recovery keeps its settings: a folder on a partition the phone
+/// itself mounts and keeps, as `/persist` is on the phones whose metadata
+/// partition holds no filesystem.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SettingsFolder {
+    /// The folder, at the top of the phone's own filesystem.
+    pub path: String,
 }

@@ -289,6 +289,13 @@ fn offered_top(app: &App) -> Option<&'static Path> {
     }
 }
 
+/// Where the settings are kept: the folder the phone's configuration names,
+/// on a phone whose metadata partition holds no filesystem, and none where
+/// it names none.
+fn settings_place(cfg: &DeviceConfig) -> Option<&Path> {
+    cfg.settings.as_ref().map(|kept| Path::new(kept.path.as_str()))
+}
+
 /// Take internal storage back from file transfer, if it is on, before work
 /// that erases or rewrites the data partition, or installs; whether that
 /// work can start, which the page is told otherwise.
@@ -1437,7 +1444,9 @@ impl<'a> Pages<'a> {
         // zone. The pages speak the language chosen then, or else the one the
         // system named with the work it asks for, or the one the installed
         // system is built to start in, or else the one they last spoke.
-        let kept = settings::read()?;
+        // A phone whose metadata partition holds no filesystem keeps the
+        // settings in the folder its configuration names instead.
+        let kept = settings::read(settings_place(cfg))?;
         let locale = request.locale.as_deref().or(info.locale.as_deref());
         let named = locale.map(Lang::for_locale).transpose()?;
         app.take_settings(kept.settings(), named);
@@ -2391,7 +2400,7 @@ impl Pages<'_> {
         if !metadata_busy
             && let Some(due) = self.keeper.due(self.app.settings(), now)
         {
-            match settings::write(&due) {
+            match settings::write(settings_place(self.cfg), &due) {
                 Ok(()) => {
                     skyward_sys::kmsg("the settings are kept")?;
                     self.keeper.written(due);

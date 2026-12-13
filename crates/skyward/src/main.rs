@@ -555,6 +555,13 @@ fn bring_up(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>, found: Result<k
         Some(slot) => skyward_info::installed_props(slot)?,
         None => skyward_info::installed_props_at(&mounted)?,
     };
+    // A phone that is not A/B has its keys read from the partitions mounted
+    // here, by the names its own table gives them: what a slot's partitions
+    // hold on a phone that has two of each.
+    let found = match &slot {
+        Some(_) => found,
+        None => secure::libraries().and_then(|libraries| keys::found_at(&mounted, libraries.as_deref())),
+    };
     adopt_installed_version(&props)?;
     // Without logd the phone's own programs still run, and only what they
     // log is lost, so why it did not start goes to the kernel log.

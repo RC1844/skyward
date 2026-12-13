@@ -9,6 +9,7 @@ use skyward_config::Service;
 use skyward_programs::naming::{self, Does};
 use skyward_programs::phone::{self, Partition, Phone, PARTITIONS};
 use skyward_programs::secure::{self, Driver, Step};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -57,6 +58,43 @@ fn read(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Phone> {
         let named = format!("{name}{}", slot.suffix());
         let partition = mounted.iter().find(|m| m.partition == named).with_context(|| format!("{named} is not mounted"))?;
         partitions.push(Partition::mounted(name, &partition.mount_point));
+    }
+    Phone::read(partitions, properties, libraries)
+}
+
+/// What the partitions of an installed system that is its own say — a phone
+/// without slots, whose partitions are mounted by its own table as they
+/// are. `mounted` is what each is mounted at, by the name the table gives
+/// it, and `libraries` is as [`found`] takes it.
+pub fn found_at(mounted: &[(String, PathBuf)], libraries: Option<&Path>) -> Result<Found> {
+    let mut phone = read_at(mounted, libraries)?;
+    let unnamed = naming::steps(&phone)?;
+    if !unnamed.is_empty() {
+        name(&unnamed)?;
+        phone = read_at(mounted, libraries)?;
+    }
+    Ok(Found { described: phone.told_of(), steps: secure::steps(&phone) })
+}
+
+fn read_at(mounted: &[(String, PathBuf)], libraries: Option<&Path>) -> Result<Phone> {
+    let properties = skyward_info::installed_props_at(mounted)?;
+    let mut partitions = Vec::new();
+    for name in PARTITIONS {
+        // A partition of its own where the phone has one, and otherwise the
+        // folder of the system partition it is kept in, where that is a
+        // folder and not a link into the names the installed system mounts
+        // it at, which a recovery does not have. A phone may carry neither:
+        // then its programs are all named by the partitions it does have.
+        let own = mounted.iter().find(|(named, _)| named == name).map(|(_, at)| at.clone());
+        let at = own.or_else(|| {
+            let inside = mounted.iter().find(|(named, _)| named == "system").map(|(_, at)| at.join(name))?;
+            fs::exists(&inside).ok().filter(|exists| *exists).map(|_| inside)
+        });
+        let Some(at) = at else {
+            skyward_sys::kmsg(&format!("{name} is on no partition of this phone, and nothing is read from it"))?;
+            continue;
+        };
+        partitions.push(Partition::mounted(name, &at));
     }
     Phone::read(partitions, properties, libraries)
 }
