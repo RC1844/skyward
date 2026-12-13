@@ -219,7 +219,13 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
         Kind::Aidl => Ready::Service(keys.clone()),
         Kind::Hidl => Ready::HardwareService(keys.clone()),
     };
-    start(&mut out, started(phone, keys_program, keys_ready, besides(phone, keys_program, &keys, with_keys)));
+    let mut keys_step = started(phone, keys_program, keys_ready, besides(phone, keys_program, &keys, with_keys));
+    // Asked for by hand while the phone's own account for it is worked out:
+    // the key service is started as root, as this recovery starts it when
+    // its own account cannot open what it reaches the secure world through.
+    keys_step.service.user = Some("root".into());
+    keys_step.service.groups = vec!["root".into()];
+    start(&mut out, keys_step);
 
     let ready = |name: String, kind: Kind| match kind {
         Kind::Aidl => Ready::Service(name),
