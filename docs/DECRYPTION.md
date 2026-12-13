@@ -442,3 +442,35 @@ TW_USE_FSCRYPT_POLICY := 1     # = FBE v1，与 fstab 的 :v1 一致
 当前卡点：`the phone has hardware services of the older kind, and no directory for them among the programs its scripts name` —— `hwservicemanager` 不在装好系统的 rc 里（它由 init 内建 rc 起），所以要照 TWRP 的做法给 recovery 自己的 rc/服务条目（`[[service]]` 或 `[delivered]` 式），而不是靠从手机脚本里找。
 （它需要的 `libbinder`/`libcutils` 等要按 `[libraries]`/bundle 的方式给它），此后
 `hwservicemanager`（HIDL）与两个 crypto HAL 才有地方注册。
+## 12. 社区已实现解密（`Simlalsy/skyward-dandelion`，2026-12-13 核对）
+
+dandelion 是**同一颗 MTK/beanpod 路线**的机器（Helio G25 + keymaster@4.0 HIDL），它的解密已经跑通。
+与上游相比，它多出两个文件，正是我们缺的两块：
+
+| 文件 | 大小 | 作用 |
+| --- | --- | --- |
+| `crates/skyward-crypto/src/keymaster.rs` | 16.7 KB | **keymaster@4.0 over HIDL** 的客户端：`Keymaster::open(&Binder)`、`hardware()`、`ephemeral_storage_key(blob)`、`authorizations(blob, app_id)`、`gcm_decrypt(blob, app_id, nonce, body, token)`、`usable(blob, app_id)` |
+| `crates/skyward-crypto/src/refused.rs` | — | keymaster 的拒绝码（`-38` 之类）与错误映射 |
+| `crates/skyward-crypto/src/fscrypt.rs` | 14.6 KB（我们 5.8 KB） | **FBE v1**：`add_key(mount, raw, wrapped)` 先看策略版本、`add_key_legacy`/`add_key_v1` 用 **logon keyring**、`descriptor_v1(raw, first_half)` 取 md5/前八字节、`prepare()`、`name_by_first_half()` |
+
+要点（从它的注释与实现读到）：
+
+1. **wire 格式不是 C++ 那套**：`KeyParameter` 是 32 字节（tag、union 判别、8 字节值、偏移 16 处的 16 字节 blob 帧），
+   `HardwareAuthToken` 56 字节、末尾是 mac 帧；这两个尺寸是**对着真机量出来的**，错一个字节调用就不通。
+2. **v1 装钥走 session keyring**：`add_key_v1` 把钥以 logon key 放进 §session keyring§，名字由 `descriptor_v1` 决定
+   （`name_by_first_half` 决定取 md5 的前半还是后半），不是 v2 的 `FS_IOC_ADD_ENCRYPTION_KEY`。
+3. 它们的算法选择是**看挂载点上的策略**：`policy_is_v1(mount)`，unsupported 时退回 v1。
+4. 它们的 steps 放在 `crates/skyward/src/secure.rs`（我们的在 `crates/skyward-programs/src/secure.rs`），
+   两边的 key 服务发现逻辑已经一致：`offered(KEYMINT).or_else(offered(KEYMASTER))`，HIDL 用
+   `Ready::HardwareService`。
+
+### 12.1 移植清单（下一步直接照做）
+
+1. 把 `keymaster.rs`、`refused.rs` 拷进 `crates/skyward-crypto/src/`，`lib.rs` 加 `pub mod`；
+   它的依赖只有 `skyward_binder::driver::{Binder, Handle}`、`skyward_binder::hidl::{Answer, Message}`、
+   `crate::token::Token` —— 我们都有。
+2. 用它的 `fscrypt.rs` 替换我们的（保留我们的调用方名字：`add_key`），补 v1 分支与 `descriptor_v1`。
+3. 在 `crates/skyward/src/keys.rs` 与 `crates/skyward/src/decrypt.rs`（我们这边是 `crates/skyward/src/`）
+   按 `Kind::Hidl` 选择 `keymaster::Keymaster`，`Kind::Aidl` 走现有 `keymint`。
+4. 验收仍是那三步：`convertStorageKeyToEphemeral` 出 16 字节 → 读 `/data/unencrypted/ref` 与 `secdiscardable` 对上
+   → `stretching=nopassword` 的 CE 解锁能列出 `/data/user/0` 的明文名。
