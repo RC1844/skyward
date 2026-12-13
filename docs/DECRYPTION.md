@@ -474,3 +474,26 @@ dandelion 是**同一颗 MTK/beanpod 路线**的机器（Helio G25 + keymaster@4
    按 `Kind::Hidl` 选择 `keymaster::Keymaster`，`Kind::Aidl` 走现有 `keymint`。
 4. 验收仍是那三步：`convertStorageKeyToEphemeral` 出 16 字节 → 读 `/data/unencrypted/ref` 与 `secdiscardable` 对上
    → `stretching=nopassword` 的 CE 解锁能列出 `/data/user/0` 的明文名。
+### 12.2 真机验证命令（已备好，跑一次即可）
+
+`/tmp/skyward`（与 `/system/bin/recovery` 同一个二进制，CLI 要这个名字）自带三条探针：
+
+```sh
+# 1) key 服务是否可达：打印它自己的版本、厂商与安全等级
+/tmp/skyward keymint
+
+# 2) 用磁盘上那份 416 字节的 blob 试一次解包（不给 alias 时读 /data/unencrypted/key）
+/tmp/skyward keymint --key /data/unencrypted/key/keymaster_key_blob_upgraded
+
+# 3) 整条链：拿存储钥 → fscrypt v1 装钥 → 校验 /data/unencrypted/ref
+/tmp/skyward data
+```
+
+`skyward data` 走到 `data::keyed()` → `Service::open`（自动选 KeyMint/keymaster）→
+`data::open_shared`（`/data/unencrypted/key` + `ref` 对得上）→ 各用户 DE/CE。
+它打印的就是验收：`/data/unencrypted/ref` 与算出的名字一致即第一步成立；
+`scretching=nopassword` 的机器随后应能在 `/data/user/0` 列出明文文件名。
+
+前置条件（本轮已具备）：`hwservicemanager.ready=true`、`teei_daemon` 在跑、keymaster 服务在跑
+（当前以 root 启动，见提交 `87e67c1`；改回 `system` 需要先把它要用的 `/mnt/vendor/persist/fdsd`
+之类的目录交给 `system`）。
