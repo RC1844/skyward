@@ -12,7 +12,10 @@ use std::path::Path;
 
 /// The key service, and the packages whose services it serves besides: it
 /// is one program behind them all.
-const KEYS: &str = "android.hardware.security.keymint.IKeyMintDevice/default";
+/// The key service of the newer kind and of the older, by package and
+/// interface: a phone of Android 11 and older carries the older one.
+const KEYMINT: (&str, &str) = ("android.hardware.security.keymint", "IKeyMintDevice");
+const KEYMASTER: (&str, &str) = ("android.hardware.keymaster", "IKeymasterDevice");
 const KEY_PACKAGES: [&str; 3] = ["android.hardware.security.keymint", "android.hardware.security.secureclock", "android.hardware.security.sharedsecret"];
 
 /// The credential service and the boot control, each by its package and
@@ -179,14 +182,24 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
         }
     }
 
-    ensure!(described(phone, Kind::Aidl, KEYS).is_some(), "the phone describes no {KEYS}");
-    let keys = behind(phone, "the key service", KEYS, |file| file.contains("keymint") && !file.contains("strongbox"))?;
+    // The phone's key service: the newer kind where it has it, and the older
+    // at the highest version it describes, as its credential service is
+    // found. A phone of Android 11 and older describes the older one only.
+    let keys = offered(phone, KEYMINT).or_else(|| offered(phone, KEYMASTER));
+    let (keys, keys_kind) = keys.context("the phone describes no key service")?;
+    let keys_program = behind(phone, "the key service", &keys, |file| file.contains("keymint") || file.contains("keymaster"))?;
     let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
-    start(&mut out, started(phone, keys, Ready::Service(KEYS.into()), besides(phone, keys, KEYS, with_keys)));
+    let keys_ready = match keys_kind {
+        Kind::Aidl => Ready::Service(keys.clone()),
+        Kind::Hidl => Ready::HardwareService(keys.clone()),
+    };
+    start(&mut out, started(phone, keys_program, keys_ready, besides(phone, keys_program, &keys, with_keys)));
 
     let (credentials, credentials_kind) = offered(phone, CREDENTIALS).context("the phone describes no credential service")?;
-    let (boot, boot_kind) = offered(phone, BOOT).context("the phone describes no boot control")?;
-    if credentials_kind == Kind::Hidl || boot_kind == Kind::Hidl {
+    // A phone with no slots has nothing for a boot control to act on, and a
+    // recovery of one carries none: the steps go on without it.
+    let boot = offered(phone, BOOT);
+    if credentials_kind == Kind::Hidl || boot.as_ref().is_some_and(|(_, kind)| *kind == Kind::Hidl) {
         let directory = phone
             .programs
             .iter()
@@ -207,9 +220,11 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
         out.extend(weaver(phone)?);
     }
 
-    let program = behind(phone, "the boot control", &boot, |file| file.starts_with(BOOT.0))?;
-    let registers = besides(phone, program, &boot, alone);
-    start(&mut out, started(phone, program, ready(boot, boot_kind), registers));
+    if let Some((boot, boot_kind)) = boot {
+        let program = behind(phone, "the boot control", &boot, |file| file.starts_with(BOOT.0))?;
+        let registers = besides(phone, program, &boot, alone);
+        start(&mut out, started(phone, program, ready(boot, boot_kind), registers));
+    }
     Ok(out)
 }
 
