@@ -432,7 +432,7 @@ fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
 /// Start the program and wait for it to end.
 fn run(s: &Service, who: &Credentials, given: &Given) -> Result<String> {
     let handed = given.make()?;
-    let mut child = command(s, who, given, &handed).spawn().with_context(|| format!("start {}", s.path))?;
+    let mut child = begun(s, command(s, who, given, &handed)).with_context(|| format!("start {}", s.path))?;
     // The program has its sockets now, and as init does, the recovery
     // keeps none of them open itself.
     drop(handed);
@@ -448,7 +448,7 @@ fn run(s: &Service, who: &Credentials, given: &Given) -> Result<String> {
 /// searched after those it is given here.
 fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, OwnedFd)]) -> Command {
     let mut cmd = Command::new(&s.path);
-    cmd.args(&s.args).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(&s.args).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     let mut libraries = s.libraries.clone();
     for (name, value) in &given.environment {
         match name == LIBRARY_PATH {
@@ -598,4 +598,23 @@ fn wait_for(pid: u32) -> Result<()> {
             return Err(e).context("wait on the pidfd");
         }
     }
+}
+/// Start `cmd`, with what the program says of itself going to the kernel
+/// log: a program that stops before it registers says why only there, and
+/// nothing of it would be seen otherwise.
+fn begun(s: &Service, mut cmd: Command) -> Result<std::process::Child> {
+    let mut child = cmd.spawn()?;
+    if let Some(said) = child.stderr.take() {
+        let name = s.path.rsplit('/').next().unwrap_or(&s.path).to_string();
+        std::thread::Builder::new()
+            .name(format!("{name}-said"))
+            .spawn(move || {
+                use std::io::BufRead;
+                for line in std::io::BufReader::new(said).lines().map_while(Result::ok) {
+                    let _ = skyward_sys::kmsg(&format!("{name}: {line}"));
+                }
+            })
+            .ok();
+    }
+    Ok(child)
 }
