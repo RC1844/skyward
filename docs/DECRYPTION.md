@@ -367,3 +367,63 @@ MTK 机型的缺口。
 **按启动（per-boot）类目录不进备份。** `/data/per_boot` 每次开机重新生成，
 厂商还会加自己的（小米 `/data/extm` 用 `per_boot_ref`）。它们的密钥从不加载，
 所以备份时读到就是 `ENOKEY`——这是 Skyward issue #103 的根因。
+
+## 11. begonia 实测（Android 11 / MTK / FBE v1）与 TWRP 11 的参考实现
+
+这一节是拿真机只读探测得到的**事实**，以及对照 `TeamWin/android_bootable_recovery`
+`android-11` 分支与 begonia 的 TWRP 设备树（`BitsAndBytes-dev/twrp_device_redmi_begonia`，分支 `11`）
+得到的实现路线。解密在 Skyward 里还没实现，这里是实现的依据。
+
+### 11.1 磁盘上的事实（只读探测）
+
+| 事实 | 值 |
+| --- | --- |
+| fstab 的 userdata 行 | `fileencryption=aes-256-xts:aes-256-cts:**v1**`，**没有** `metadata_encryption` → 无整盘加密，只有 FBE v1 |
+| DE 钥目录 | `/data/unencrypted/key/`：`keymaster_key_blob` 416 B、`keymaster_key_blob_upgraded` 416 B、`encrypted_key` 92 B、`secdiscardable` 16 KiB、`stretching` = **`nopassword`**、`version` = `1` |
+| blob 头 | `00 01 00 00 00 10 …` —— **原生 keymaster blob**，不是 keystore2 的 `pKMblob\0` 标记 |
+| 锁屏凭据 | `stretching` = `nopassword` → 这台机**没有锁屏密码**，CE 不需要用户输入 |
+| Keymaster | `/vendor/bin/hw/android.hardware.keymaster@4.0-service.beanpod`（HIDL **4.0**，MTK beanpod），rc 在 `/vendor/etc/init/` |
+| Gatekeeper | `/vendor/bin/hw/android.hardware.gatekeeper@1.0-service`（HIDL 1.0）；**无 weaver** |
+| 服务目录 | 装好的系统里有 `/mnt/system/system/bin/{hwservicemanager,servicemanager,gatekeeperd}`，`/vendor/bin/vndservicemanager` |
+| early loader / manifest | `/mnt/system/system/apex/com.android.runtime/bin/linker64`、`/mnt/system/system/etc/vintf/manifest.xml` |
+
+### 11.2 TWRP 11 的做法（要照着实现的部分）
+
+begonia 的 TWRP 设备树（分支 `11`）里写的是：
+
+```make
+TW_INCLUDE_CRYPTO := true
+TW_INCLUDE_CRYPTO_FBE := true
+TW_USE_FSCRYPT_POLICY := 1     # = FBE v1，与 fstab 的 :v1 一致
+```
+
+实现代码是 AOSP vold 的 vendored 版本，关键点：
+
+1. **KM4 设备枚举与 HMAC 密钥协商**：`Keymaster::Keymaster()` 用
+   `KmDevice::enumerateAvailableDevices()`，并**先** `KmDevice::performHmacKeyAgreement(devices)`；
+   StrongBox 的实例被跳过（`securityLevel != STRONGBOX`）。这一步给 fscrypt v1 的
+   **文件名加密**提供 KDF 密钥，漏了它 v1 只能读内容、读不了文件名。
+2. **DE 钥**（`crypto/fscrypt/KeyStorage.cpp`）：读 `version`（必须是 `1`）、`secdiscardable`、
+   `stretching`、`keymaster_key_blob`；用 keymaster 的 `exportWrappedStorageKey` /
+   `convertStorageKeyToEphemeral` 得到本启动的存储钥，再交给 `libfscrypt`。
+   `pKMblob`（`kPkmBlob = "pKMblob\0"` 八字节）只是 blob 的一种前缀，本机不是这种。
+3. **装钥与策略**（`crypto/fscrypt/FsCrypt.cpp`）：用 `android::fscrypt` 的库
+   （`fscrypt::create_and_install_user_keys`、`GetEntryForMountPoint(...)->fs_mgr_flags`），
+   策略标志里有 `FSCRYPT_POLICY_FLAG_IV_INO_LBLK_32` 的分支；v1/v2 由
+   **`fstab` 的 `fileencryption` 后缀**决定，不靠猜。
+4. **CE**：`Weaver1.cpp`（本机无 weaver，不走）、`HashPassword.cpp`（scrypt 拉伸）、
+   `keystore_auth.cpp`（凭据 → keymaster `gcm_decrypt`）。
+   `stretching=nopassword` 时用空凭据的合成密码路径，不需要 Gatekeeper 验证。
+
+### 11.3 落到 Skyward 的改动（按依赖顺序）
+
+| 顺序 | 改动 | 验收 |
+| --- | --- | --- |
+| 1 | `keys::found` 去掉槽位依赖：`installed_props` / `mounted_partitions` 改为接受 `&[Mounted]`，A-only 用 fstab 已挂的 `system`/`vendor` | 日志出现 `for the phone's keys: …`，含 keymaster@4.0 与 gatekeeper@1.0 |
+| 2 | `secure::prepare_hardware_directory` 起 `hwservicemanager` + 两个 HAL | `getprop init.svc.hwservicemanager` = running，两个服务 running |
+| 3 | 新增 HIDL 传输（`skyward-binder::hidl` 已有布局）：`IBase::getInterfaceVersion` → `getHardwareFeatures` | 返回 `isSecure=true`、版本 4.0 |
+| 4 | KM4 的 **HMAC 密钥协商** + `convertStorageKeyToEphemeral`（读 416 B blob） | 得到 16/32 字节存储钥；`KEY_REQUIRES_UPGRADE` 按现有 AIDL 逻辑处理 |
+| 5 | fscrypt **v1** 装钥（同一 `FS_IOC_ADD_ENCRYPTION_KEY`，raw 模式） | `/data/unencrypted/ref` 的哈希与 `secdiscardable` 对上 |
+| 6 | `nopassword` 的合成密码 → CE 钥 | `/data/user/0` 出现明文文件名（不再是 Base64 名） |
+
+**风险**：全程只读加钥、不回写分区；任一步失败即回到「未解密」，UI 与其它功能不受影响。
