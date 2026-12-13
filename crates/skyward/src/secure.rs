@@ -171,6 +171,11 @@ fn bundle(name: &str) -> Result<Option<PathBuf>> {
     if skyward_block::mount::is_mount_point(&at)? {
         return Ok(Some(at));
     }
+    // A phone whose system keeps its bundles opened where they are has the
+    // folder itself, with the files inside it, and no bundle to open.
+    if let Some(opened) = BUNDLE_DIRS.iter().map(|d| Path::new(d).join(name)).find(|p| p.is_dir()) {
+        return Ok(Some(opened));
+    }
     let Some(file) = BUNDLE_DIRS.iter().map(|d| Path::new(d).join(format!("{name}.apex"))).find(|p| p.is_file()) else {
         return Ok(None);
     };

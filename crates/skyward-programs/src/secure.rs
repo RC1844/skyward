@@ -182,19 +182,9 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
         }
     }
 
-    // The phone's key service: the newer kind where it has it, and the older
-    // at the highest version it describes, as its credential service is
-    // found. A phone of Android 11 and older describes the older one only.
-    let keys = offered(phone, KEYMINT).or_else(|| offered(phone, KEYMASTER));
-    let (keys, keys_kind) = keys.context("the phone describes no key service")?;
-    let keys_program = behind(phone, "the key service", &keys, |file| file.contains("keymint") || file.contains("keymaster"))?;
-    let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
-    let keys_ready = match keys_kind {
-        Kind::Aidl => Ready::Service(keys.clone()),
-        Kind::Hidl => Ready::HardwareService(keys.clone()),
-    };
-    start(&mut out, started(phone, keys_program, keys_ready, besides(phone, keys_program, &keys, with_keys)));
-
+    // The older hardware services register with the directory for them, and
+    // a program that finds none stops by itself: the directory starts first,
+    // before the key service and the credential service that register there.
     let (credentials, credentials_kind) = offered(phone, CREDENTIALS).context("the phone describes no credential service")?;
     // A phone with no slots has nothing for a boot control to act on, and a
     // recovery of one carries none: the steps go on without it.
@@ -207,6 +197,19 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
             .context("the phone has hardware services of the older kind, and no directory for them among the programs its scripts name")?;
         start(&mut out, started(phone, directory, Ready::Property(HARDWARE_DIRECTORY_READY), Vec::new()));
     }
+    // The phone's key service: the newer kind where it has it, and the older
+    // at the highest version it describes, as its credential service is
+    // found. A phone of Android 11 and older describes the older one only.
+    let keys = offered(phone, KEYMINT).or_else(|| offered(phone, KEYMASTER));
+    let (keys, keys_kind) = keys.context("the phone describes no key service")?;
+    let keys_program = behind(phone, "the key service", &keys, |file| (file.contains("keymint") || file.contains("keymaster")) && !file.starts_with("wait_"))?;
+    let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
+    let keys_ready = match keys_kind {
+        Kind::Aidl => Ready::Service(keys.clone()),
+        Kind::Hidl => Ready::HardwareService(keys.clone()),
+    };
+    start(&mut out, started(phone, keys_program, keys_ready, besides(phone, keys_program, &keys, with_keys)));
+
     let ready = |name: String, kind: Kind| match kind {
         Kind::Aidl => Ready::Service(name),
         Kind::Hidl => Ready::HardwareService(name),
