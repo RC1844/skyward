@@ -5,6 +5,8 @@ use skyward_config::{ramdisk, DeviceConfig};
 use skyward_programs::secure::Started;
 use skyward_sys::{bcb, Power};
 use skyward_vab::SnapshotState;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "android")]
@@ -721,31 +723,79 @@ fn start_logd(logd: &skyward_config::Logd) -> Result<()> {
     for library in &logd.libraries {
         services::place(Path::new(library), Path::new(RECOVERY_LIBRARIES))?;
     }
-    // init starts its logd as an account of its own, which a recovery's
-    // users do not carry, and a service that cannot take its account stops
-    // at once: the log is started here instead, as the recovery starts the
-    // programs of the phone's own, and the folders it makes its sockets in
-    // are made for it.
+    // init starts its log as an account of its own, which a recovery's
+    // users do not carry, and hands it the three sockets it takes its
+    // messages on: the log is started here, with the sockets made as init
+    // makes them and handed over the same way.
     std::fs::create_dir_all("/dev/socket").with_context(|| "make /dev/socket")?;
     if !Path::new("/dev/event-log-tags").exists() {
         std::fs::write("/dev/event-log-tags", "# content owned by logd\n").with_context(|| "make /dev/event-log-tags")?;
     }
+    let sockets = log_sockets()?;
     let mut child = std::process::Command::new("/system/bin/logd");
     child.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    for (name, socket) in &sockets {
+        child.env(format!("ANDROID_SOCKET_{name}"), socket.as_raw_fd().to_string());
+    }
+    let fds: Vec<libc::c_int> = sockets.iter().map(|(_, socket)| socket.as_raw_fd()).collect();
+    // Safety: only the flags of the sockets are touched between the fork
+    // and the exec, and they stay open through it as init's do.
+    unsafe {
+        child.pre_exec(move || {
+            for fd in &fds {
+                if libc::fcntl(*fd, libc::F_SETFD, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
     let started = child.spawn().context("start logd")?;
-    // It runs on its own from here: the recovery keeps its own handle to
-    // know it is there, and the sockets say when it takes them.
     let pid = started.id();
+    // It runs on its own from here, and the sockets say when it takes them.
     std::mem::forget(started);
     let beginning = std::time::Instant::now();
     while !Path::new("/dev/socket/logdr").exists() {
         if beginning.elapsed() > LOGD_READY {
-            skyward_sys::kmsg(&format!("logd has run for {} milliseconds and has taken no socket", beginning.elapsed().as_millis()))?;
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     skyward_sys::kmsg(&format!("logd runs as pid {pid} with {} libraries of the installed system", logd.libraries.len()))
+}
+
+/// The three sockets init makes for its log, bound where the programs of
+/// the phone look for them: the log listens for messages on one, reads them
+/// back on another, and takes commands on the third.
+fn log_sockets() -> Result<Vec<(String, std::os::fd::OwnedFd)>> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut made = Vec::new();
+    for (name, kind) in [("logd", libc::SOCK_STREAM), ("logdr", libc::SOCK_SEQPACKET), ("logdw", libc::SOCK_DGRAM)] {
+        let fd = unsafe { libc::socket(libc::AF_UNIX, kind | libc::SOCK_CLOEXEC, 0) };
+        if fd < 0 {
+            anyhow::bail!("make the {name} socket: {}", std::io::Error::last_os_error());
+        }
+        let path = format!("/dev/socket/{name}");
+        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        let bytes = path.as_bytes();
+        let room = address.sun_path.len() - 1;
+        if bytes.len() > room {
+            anyhow::bail!("{path} is longer than a socket's name may be");
+        }
+        for (at, byte) in bytes.iter().enumerate() {
+            address.sun_path[at] = *byte as libc::c_char;
+        }
+        let length = (std::mem::size_of::<libc::sa_family_t>() + bytes.len() + 1) as libc::socklen_t;
+        let _ = std::fs::remove_file(&path);
+        if unsafe { libc::bind(fd, std::ptr::addr_of!(address).cast(), length) } < 0 {
+            let why = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            anyhow::bail!("bind {path}: {why}");
+        }
+        made.push((name.to_string(), unsafe { OwnedFd::from_raw_fd(fd) }));
+    }
+    Ok(made)
 }
 
 /// Put the libraries the phone keeps where a recovery's loader does not

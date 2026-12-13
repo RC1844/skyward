@@ -23,6 +23,12 @@ use std::time::{Duration, Instant};
 /// before it is started again.
 const RESTART_DELAY: Duration = Duration::from_secs(1);
 
+/// How long a program runs before a start of it counts as one that got
+/// somewhere, and the longest a program that never does waits between the
+/// starts of it: each such start waits longer than the one before it.
+const RESTART_STEADY: Duration = Duration::from_secs(3);
+const RESTART_QUIET: Duration = Duration::from_secs(30);
+
 /// How long a program gets to become what it says it will be.
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const READY_POLL: Duration = Duration::from_millis(100);
@@ -412,6 +418,11 @@ fn ready(s: &Service) -> Result<()> {
 }
 
 fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
+    // A program that stops as soon as it starts is one this phone cannot
+    // run yet, and starting it again as fast as it stops fills the log with
+    // nothing and keeps a core busy: each such start waits longer than the
+    // one before it.
+    let mut quiet = RESTART_DELAY;
     loop {
         let started = Instant::now();
         let ended = match running(&s.path) {
@@ -423,6 +434,16 @@ fn supervise(s: &Service, who: &Credentials, given: &Given) -> ! {
             Err(e) => format!("{}: {e:#}", s.path),
         };
         let _ = skyward_sys::kmsg(&line);
+        match started.elapsed() {
+            // It ran long enough to have started: the next start is as any
+            // other.
+            ran if ran > RESTART_STEADY => quiet = RESTART_DELAY,
+            _ => {
+                thread::sleep(quiet);
+                quiet = (quiet * 2).min(RESTART_QUIET);
+                continue;
+            }
+        }
         if started.elapsed() < RESTART_DELAY {
             thread::sleep(RESTART_DELAY);
         }
