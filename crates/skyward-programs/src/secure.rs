@@ -78,7 +78,10 @@ const WEAVERS: [(&str, Through, Option<Driver>); 3] = [
 /// of their files: the one that registers the listeners the secure world
 /// calls back through, with the property it sets once they are registered,
 /// and the ones the secure world's apps are opened through.
-const LISTENERS: &str = "qseecomd";
+/// The programs a phone's secure world is reached through, one on each
+/// platform that has one: Qualcomm's qseecomd, and MediaTek's teei_daemon,
+/// which the hardware services of the older kind on its phones go through.
+const LISTENERS: [&str; 2] = ["qseecomd", "teei_daemon"];
 const LISTENERS_READY: &str = "vendor.sys.listeners.registered";
 const OPENERS: [&str; 2] = ["ssgtzd", "hlosminkdaemon"];
 
@@ -173,8 +176,16 @@ enum Ready {
 pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
     let mut out = Vec::new();
     let start = |out: &mut Vec<Step>, started: Started| out.push(Step::Start(Box::new(started)));
-    if let Some(listeners) = named(phone, LISTENERS)? {
-        start(&mut out, started(phone, listeners, Ready::Property(LISTENERS_READY), Vec::new()));
+    for listener in LISTENERS {
+        if let Some(program) = named(phone, listener)? {
+            // The first says it is ready with a property of its own; the
+            // other takes calls as it starts.
+            let ready = match listener == "qseecomd" {
+                true => Ready::Property(LISTENERS_READY),
+                false => Ready::Nothing,
+            };
+            start(&mut out, started(phone, program, ready, Vec::new()));
+        }
     }
     for opener in OPENERS {
         if let Some(program) = named(phone, opener)? {
