@@ -427,3 +427,18 @@ TW_USE_FSCRYPT_POLICY := 1     # = FBE v1，与 fstab 的 :v1 一致
 | 6 | `nopassword` 的合成密码 → CE 钥 | `/data/user/0` 出现明文文件名（不再是 Base64 名） |
 
 **风险**：全程只读加钥、不回写分区；任一步失败即回到「未解密」，UI 与其它功能不受影响。
+### 11.4 进度（2026-12-13 下午，真机逐步验证）
+
+| 步骤 | 状态 | 证据 |
+| --- | --- | --- |
+| A-only 的 keys 发现 | ✅ | 日志不再报 `the phone has no slot`；改为 `system_ext is on no partition of this phone`（本机 system_ext 是 system 里的符号链接，跳过它继续） |
+| 设置位置可配 | ✅ | `[settings] path = "/mnt/vendor/persist/skyward"`；实测文件落在 `/mnt/vendor/persist/skyward/settings.json`（那里本来就有 TWRP 留下的 `TWRP/`） |
+| binderfs | ✅ | `ensure()` 挂 binderfs 并建 `binder`/`hwbinder`/`vndbinder`；实测 `/dev/binder → /dev/binderfs/binder`、`/dev/hwbinder → …` |
+| 起服务目录 | ⬜ 卡在 | `ask the service directory whether it knows android.hardware.light.ILights/default described: … the other side is gone` —— AIDL 的 servicemanager 没起来/起来即死 |
+| Keymaster HIDL 4.0 | ⬜ | 依赖上一步 |
+| fscrypt v1 装钥 | ⬜ | 依赖上一步 |
+| nopassword 的 CE | ⬜ | 依赖上一步 |
+
+下一步的入口很明确：让装好系统的 `/mnt/system/system/bin/servicemanager`（AIDL）在 recovery 里起来并注册
+（它需要的 `libbinder`/`libcutils` 等要按 `[libraries]`/bundle 的方式给它），此后
+`hwservicemanager`（HIDL）与两个 crypto HAL 才有地方注册。
