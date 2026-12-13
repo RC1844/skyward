@@ -255,12 +255,61 @@ skyward-pack recovery --stock <stock> \
 7. **解密**：`pKMblob` 是 keystore2 `km_compat` 的 8 字节标记；FBE v1 加钥要与
    vold 完全一致（描述符、payload、keyring、三前缀）。属于 stretch。
 
-## 7. 后续顺序
+## 7. 完成情况与后续
 
-1. 真机点亮 → 推新二进制 + 新配置 → 显示/背光 → 触摸/唤醒 → 振动标定。
-2. SD 卡（先取证卡上 LFN，再实现 `Place::Card`）。
-3. MTP 内核端口 + `SEND_OBJECT_INFO` 修复。
-4. A-only 收尾（Slot::None、BCB `para`、`/metadata` 容错）。
-5. 备份/恢复/清除/终端复测（确认 `extm` 跳过）。
-6. 文档、CI、按子系统提交；出 zip。
-7. 视时间做解密（stretch）。
+原计划七步**全部走完**（真机验证基于镜像 `959381da…`）：
+
+| # | 项 | 结果 |
+| --- | --- | --- |
+| 1 | 点亮 + 显示/背光 → 触摸/唤醒 → 振动标定 | ✅ 背光 205、`State=Alive`、色序正确；触摸与电源键均实测；振动 sysfs 脉冲到 1659/1843 |
+| 2 | SD 卡 `Place::Card` | ✅ vfat+utf8 挂载、中文名正常、`/sdcard` 与 `/system_installed` 软链 |
+| 3 | MTP 内核端口 + `SendObjectInfo` | ✅ 会话/设备信息/存储列表/目录列举/文件写入全通，1 MB 文件 SHA-256 两端一致 |
+| 4 | A-only 收尾 | ✅ `Slot::None`、BCB、`/metadata` 空白容错、安装与刷写不再要求槽位 |
+| 5 | 备份/恢复/清除/终端 | ✅ boot set 与 EFS 备份逐项哈希核对；恢复写回后分区不变；Magisk 脚本安装成功 |
+| 6 | 文档、CI、按子系统提交 | ✅ 本文与 TROUBLESHOOTING/NEW-DEVICE-PLAN/DEVICE-CONFIG/ARCHITECTURE/CONTRIBUTING 均已补；CI `stock=none` 守卫 |
+| 7 | 解密（stretch） | ⬜ 未做（加密方案见 `DECRYPTION.md`，本机 `pKMblob` 是 keystore2 `km_compat` 标记） |
+
+可继续做的事（都不阻塞使用）：
+
+1. 解密：把 `pKMblob` 那条路走通（stretch，工作量大）；
+2. MTP 拷出大文件时 Windows 侧偶尔慢（1 MiB 实测正常），可再压一次传输日志确认非阻塞行为；
+3. CI 里为 begonia 出一份可下载的 recovery.zip 产物（当前手动打包）。
+
+## 8. 经验清单（这台机教会的，通用版本见别处）
+
+细节都在通用文档里，这里只留索引与该机型特有的一条：
+
+| 经验 | 详情见 |
+| --- | --- |
+| 背光黑屏：`fb0` 不能下发 `FBIOBLANK`（MTK 主显示会进 `Sleep` 且叫不醒） | `docs/TROUBLESHOOTING.md` §14 案例 1 |
+| 红蓝互换：以「面板先扫哪个」为准，不看驱动报的偏移 | 同上 案例 2；`crates/skyward-ui/src/display.rs` |
+| MTP 存储要在 **绑定 function 之前** 提供 | 同上 案例 3；`Service::start` 的 pre-offer |
+| MTP 写：卡要 `remount_writable(true)`，vfat 无属主不要拒绝建文件 | 同上 案例 4、5 |
+| MTP 线程被驱动读卡住 → 界面 `futex` 死锁 | 同上 案例 6；`stop()` 旁路 join + `SIGUSR1` |
+| 一次 `read()` 可能带多条命令 / 命令+数据开头 | 同上 案例 7；`kernel.rs` 的 `set_pending` |
+| 别热重启 recovery：MTK 上 USB 会消失 | 同上 案例 8；`docs/DEVICE-CONFIG.md` §14 |
+| 改完先手动跑二进制看 stderr | 同上 案例 9 |
+
+该机型特有的三条：
+
+1. **`/metadata` 存在但是空白**（32 MiB 全 0）——不能当「可挂载」，备份/安装/设置都要把它当空处理
+   （`settings.rs`、`install.rs::metadata()` 已按「设备在但挂不上 = 空」实现）。
+2. **没有 `super`**：`skyward-vab` 的状态接口全部以 `has_super()` 为门，A-only 上直接返回 `None`。
+3. **`/vnd` 之外没有 `vendor_boot`/`init_boot`/`vbmeta_system`**，`[partitions].mounted` 只留
+   `system`/`vendor`/`persist`，其余按 fstab 在需要时挂。
+
+## 9. 关键提交（按出现顺序，便于回溯）
+
+| 提交 | 内容 |
+| --- | --- |
+| `fc94eb0` | 显示：对 fb 后端不再下发 blank（治黑屏） |
+| `c0d7eb8` | 显示：按面板扫描顺序修正红蓝 |
+| `e3698cc` | `/metadata` 空白 → 当空处理 |
+| `b5b9b6e` | `has_super()` 门，A-only 不再报「update in flight」 |
+| `f4de40c` / `81ee33c` | A-only：脚本安装与镜像刷写不再要求槽位 |
+| `8edaacf` | 原始镜像不再被当成 `super` 读 |
+| `11de706` → `50cb413` | MTP 内核传输：单包读 → 16 KiB 字节流、`set_pending`、正确 ioctl 号、命令分流 |
+| `5540e2a` | MTP 线程不再拖死界面（写时盯唤醒、`stop()` 带超时） |
+| `0bdc745` | 绑定前提供存储 |
+| `ef4bf6b` | 卡交给电脑时 rw；无属主文件系统可建文件 |
+| `959381da…`（镜像） | 最终镜像：显示/触摸/振动/SD/MTP 全通 |

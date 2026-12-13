@@ -154,6 +154,10 @@ adb shell dmesg | grep -iE 'keymint|gatekeeper|weaver|skyward'
 | 推送文件报 `Text file busy` | 目标是正在运行的程序 → 先 `setprop ctl.stop recovery` |
 | MTP 看不到设备 | MTP 的 rc 与 USB 功能没起（`system/etc/init/skyward-mtp.rc`）；重启服务 |
 | MTP 可见但传不了 | 目标目录权限；或用 `adb push` 绕过 |
+| MTP 在「此电脑」里**一闪就没** | 电脑开 MTP 会话时存储还没提供（空设备）→ 见 §14 案例 3 |
+| MTP 能看不能写 | 存储只读挂载，或目标文件系统不保存属主 → 见 §14 案例 4、5 |
+| 开文件传输后**界面卡死**、触摸无响应 | MTP 线程阻塞在内核读里，UI 在 `join` 它 → 见 §14 案例 6 |
+| 切 `mtp,adb` 后 adb 掉线几十秒 | 端点重新绑定期间 adbd 掉；`mtp.rc` 里的 `none` 分支不要 `stop adbd` |
 
 ## 12. 报问题时该给什么
 
@@ -170,4 +174,32 @@ adb shell dmesg | grep -iE 'keymint|gatekeeper|weaver|skyward'
 
 **一次只改一个变量。** 显示不对就别同时动触摸；解密失败就别同时换密钥栈。
 Skyward 的配置是分段的，删段/加段是最高效的二分法。配合
-`adb shell setprop ctl.restart recovery`，一轮验证几十秒，不用刷机。
+`adb shell setprop ctl.restart recovery` 可以几十秒一轮——**但先看 §14 案例 8**：
+在 MTK 机型上热重启服务会把 USB 带没，稳妥做法是刷镜像 + `fastboot reboot recovery`。
+
+## 14. 实战案例：begonia（MT6785 / Android 11，Redmi Note 8 Pro）
+
+一次完整适配里真踩到的东西，症状 → 根因 → 处理，按遇到顺序：
+
+| # | 症状 | 根因 | 处理 |
+| --- | --- | --- | --- |
+| 1 | 背光亮、屏幕全黑 | 给 `fb0` 发 `FBIOBLANK(POWERDOWN)` 后 MTK 主显示进 `State=Sleep`，`UNBLANK` 叫不醒 | 对 fb 后端**从不下发 blank**，只记状态；`/proc/mtkfb` 里确认是 `State=Alive` |
+| 2 | 强调色红蓝互换（`#3482FF` 显示成橙色） | 驱动报 `red.offset=0`、`blue.offset=16`，但面板实际先扫蓝 | `swap = var.red.offset <= var.blue.offset`（反着来），并在日志里打印红蓝偏移 |
+| 3 | MTP 在「此电脑」里一闪就没，日志里 `let the function go` | 电脑在 function 绑定的瞬间开会话并问「有什么」，而存储要等 UI 循环跑起来才提供 | `Service::start` 里**先 offer 存储再 set ready**（pre-offer），设备才稳定出现 |
+| 4 | `SendObjectInfo` 报 `Read-only file system` | 卡平时只读挂载（页面只读它） | 交给电脑时 `remount_writable(true)`，收回时 `false` |
+| 5 | `0x100c answered 0x2002: … keeps no owners` | vfat 不保存属主，`make_file` 要求 chown | `keeps.owner == false` 时按文件系统所建即所得 |
+| 6 | 开文件传输后界面完全无响应（触摸、按键都死） | 内核 `read()` 等在 `monitor_mtp_read` 里（`O_NONBLOCK` 无效），UI 关传输时 `join` 那个线程 → 主线程卡在 futex | 写节点时同时盯唤醒管道；`stop()` 用旁路线程 join + 超时；让出存储靠 `pthread_kill(SIGUSR1)` |
+| 7 | 电脑只发命令不收数据 / 只读不可写 | 一次 `read()` 可能带回**多条命令**或「命令+数据开头」，被当成数据吞掉；数据集裸写与 ioctl 两条路要分清 | 按容器 kind 分流（命令排队、数据交给应答）；数据集按社区做法裸写容器 |
+| 8 | 热重启服务后 USB 整个消失，只能长按电源 | `ctl.stop/start recovery` 期间 gadget 端点重绑，`mtp.gs0`+adbd 一起掉 | 别热重启：重打包 → `fastboot flash recovery` → `fastboot reboot recovery` |
+| 9 | 崩溃循环（`recovery up` 计数疯长，随后整机重启） | 启动流程里重复调 `file_transfer(true)`，命中 `unreachable!` | 改完先手动跑：`setprop ctl.stop recovery` 后直接执行二进制，stderr 里能直接看到 panic |
+
+排障时两条最省时间的命令：
+
+```sh
+# 线程到底卡在哪（do_sys_poll = 正常在事件循环；futex_wait = 有 join/锁没解开）
+cat /proc/$(pidof recovery)/task/*/wchan
+
+# 需要看某一线程的名字与状态
+for t in /proc/$(pidof recovery)/task/*; do echo "$t $(cat $t/comm) $(cat $t/wchan)"; done
+```
+

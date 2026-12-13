@@ -287,6 +287,33 @@ system-init 静态二进制（构建命令见 CONTRIBUTING.md 第 1 节）。
 
 平台无关（zip/payload/sparse + AVB）；MTK 只需确认 `fastboot flash` 目标名。
 
+### 4.9 MTP
+
+两条后端，按内核形态选（`crates/skyward-mtp/src/link.rs`）：
+
+| 内核 | 后端 | 特征 |
+| --- | --- | --- |
+| 自带 `f_mtp`（MTK 常见，`/config/usb_gadget/g1/functions/mtp.gs0`） | `kernel.rs`，经 `/dev/mtp_usb` | 驱动自己搬文件；用户空间只解析容器，文件内容走 ioctl |
+| 无 | `usb.rs`（functionfs，自己写描述符） | 每个字节都过本进程的端点 |
+
+在 MTK 上要按内核 `f_mtp` 的真实语义写，别照协议文档想当然（begonia 实测）：
+
+- **读是字节流不是包**：一次 `read()` 最多 16 KiB，可能带回「一条命令 + 它数据阶段的开头」，
+  也可能带回两条命令。命令之后的字节要按容器 `kind` 分流：`COMMAND` 排队下一轮回答，
+  `DATA` 交给应答（`set_pending`）当数据阶段读。
+- **ioctl 号**（`linux/usb/f_mtp.h` 的 `_IOW` 展开）：`MTP_RECEIVE_FILE = 0x40204D01`、
+  `MTP_SEND_EVENT = 0x40104D03`、`MTP_SEND_FILE_WITH_HEADER = 0x40204D04`；
+  `struct mtp_file_range` 32 字节。响应与数据集直接 `write()` 回节点——数据集**不要**改走
+  `MTP_SEND_FILE_WITH_HEADER`（内核会自己加头，反而不发）。
+- **`read()` 会在驱动里等主机**（wchan 显示 `monitor_mtp_read`），`O_NONBLOCK` 无效。
+  要给 MTP 线程发消息（例如让出存储），只能 `pthread_kill(tid, SIGUSR1)` 打断那次读，
+  处理器空转且**不带** `SA_RESTART`。
+- **先在绑定前提供存储**：电脑在 function 绑定的瞬间就会话并问「有什么」，空存储会被立刻放弃。
+- **写要 writable**：存储若平时只读挂载，交给电脑时 `remount_writable(true)`，收回时恢复；
+  目标文件系统不保存属主（vfat）时不要因为「没有可 chown 的属主」拒绝建文件。
+- `mtp.rc` 里 `sys.usb.config=none` 分支**不要** `stop adbd`：端点重绑期间 adbd 会跟着掉，
+  adb 会消失几十秒。
+
 ## 5. 社区资源与快速通道（提速用，不替代第 1 节）
 
 ### 5.1 来源可信度
@@ -541,6 +568,31 @@ adb shell dmesg                     # 内核/驱动
 
 README 两语言机型表（🚧 → 正式）；平台增强项按 CONTRIBUTING.md 第 2 节
 分层接入；跑 `cargo test --workspace` + 两个 clippy lane。
+
+### 6.7 部署纪律与验证方法（begonia 一轮踩出来的）
+
+**部署**（顺序重要）：
+
+1. 电脑重打包：`skyward-pack recovery --stock … --binary … --config devices/<codename>.toml …`；
+2. `fastboot flash recovery <img>` + `fastboot reboot recovery`；
+3. **不要**用 `setprop ctl.stop/start recovery` 反复热重启：MTK 上端点重绑会让 USB 整个消失，
+   只能长按电源恢复；确实要临时验证，先把镜像刷好，再用 `ctl.restart` 改 `setprop` 之类的小东西；
+4. 改完**先手动跑一遍**再部署：`setprop ctl.stop recovery; /system/bin/recovery 2>&1 | tail`
+   ——panic 只出现在 stderr，kmsg 里看不到（begonia 就是这样发现 `unreachable!` 崩溃循环的）。
+
+**验证**：
+
+| 手段 | 用途 |
+| --- | --- |
+| `cat /proc/$(pidof recovery)/task/*/wchan` | 卡死定位：`do_sys_poll` 正常；`futex_wait` = join/锁；`monitor_mtp_read` = MTP 线程等在驱动里 |
+| `/skyward/run/recovery.log` + 代码里的 `kmsg` | 事实来源；传输层问题就加「收到/写出多少字节」的日志再刷一版 |
+| 两端 `sha256sum` 对比 | 备份/恢复/刷写/MTP 传文件都以哈希为准，不看「看起来成功」 |
+| `/proc/mtkfb` 的 `State=` | 显示是否真在出帧（`Alive` vs `Sleep`） |
+| `sendevent` 注入 + 帧缓冲前后对比 | 触摸/按键链路是否打通（不用手点） |
+
+**一条元经验**：遇到「某功能在社区那边是好的」时，**先把社区的源码取下来逐段对照**，
+比按协议文档猜快一个数量级——begonia 的 MTP 卡了两个小时，读一遍社区 `kernel.rs`
+（字节流、ioctl 号、`set_pending`）之后一次就修到能读写。
 
 ## 7. 上游缺口（issue 实测）
 

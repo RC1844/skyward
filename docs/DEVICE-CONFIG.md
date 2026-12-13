@@ -185,6 +185,20 @@ recovery 里长跑的手机自带程序（触摸处理、CPU 调频脚本、密�
 5. `[wlan].probe` 必须是 `http://`；`[stock].package` 必须是 `https://`。
 6. `[haptics].strength` 必须 `0 < lightest < strongest ≤ 1`。
 
+### 13.1 从 begonia 学到的一条：**段缺失通常是合法的**
+
+不要为了「看起来完整」给每台机都填 `[stock]`、`[wlan]`、`[touch]`：
+
+- 没有原厂包可下（或原厂 recovery 不便于当底）→ 不写 `[stock]`，打包工具的
+  `stock` 步骤会输出 `stock=none` 并以 0 退出，CI 用 `if: steps.stock.outputs.stock != 'none'`
+  跳过那一步；
+- 没有 WLAN 芯片 / 不做 WLAN → 不写 `[wlan]`；
+- 触摸由通用输入层识别（不用设备专用驱动）→ 不写 `[touch]`。
+
+同理，`[partitions].mounted` 只列**真的需要提前挂上**的分区，`[backup].efs` 只列
+EFS 关键的那几个（begonia 的实测清单是 `nvram`/`nvdata`/`nvcfg`/`persist`），
+不是「vendor 下所有目录」。
+
 ## 14. 写完怎么验
 
 ```sh
@@ -195,5 +209,12 @@ cargo test -p skyward-config
 cargo run -p skyward-pack -- stock --config devices/<codename>.toml
 ```
 
-在 recovery 里改了配置后：`adb shell setprop ctl.restart recovery`
+**改完配置后怎样让它生效**：`adb shell setprop ctl.restart recovery` 最快，但**不是所有机型都安全**。
+在 MTK 上（begonia 实测）热重启服务会让 `mtp.gs0` 与 adbd 的端点重新绑定，USB 有时会整个消失，
+只能靠长按电源恢复。稳妥的顺序是：
+
+1. 电脑上重打包镜像（`skyward-pack recovery ...`）；
+2. `fastboot flash recovery` + `fastboot reboot recovery`；
+3. 只有临时改一两个 `setprop` 之类的小实验，才用 `ctl.restart recovery`。
+
 （见 NEW-DEVICE-PLAN.md 6.4），但**收敛后一定要回写仓库**。

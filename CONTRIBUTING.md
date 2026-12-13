@@ -95,3 +95,18 @@
 - 手机程序读 `/skyward/device.toml`（ramdisk 内配置副本）。改配置后必须重新
   打包镜像才生效。
 - `on_the_phone` 前缀的测试需要真机 + adb 连接，不要在无手机时声称验证过它们。
+
+## 7. 在真机上迭代（别把手机刷成砖的经验）
+
+- **改完先在本机跑一遍**：`setprop ctl.stop recovery; /system/bin/recovery 2>&1 | tail -20`。
+  `panic` 只出现在 stderr 里，kmsg 看不到；begonia 一轮崩溃循环就是靠这条一眼找到的
+  （`unreachable!` 命中后 init 反复重启服务，最后整机重启）。
+- **部署用刷镜像**：`fastboot flash recovery <img>` + `fastboot reboot recovery`。
+  `setprop ctl.stop/start recovery` 在高通上通常没事，但 MTK 机型上端点重绑会让 USB
+  整个消失，只能长按电源恢复。
+- **以哈希为准**：备份/恢复/刷写/MTP 传文件都要两端 `sha256sum` 对上，不要用「看起来成功」结账。
+- **卡死先看 wchan**：`cat /proc/$(pidof recovery)/task/*/wchan`——`do_sys_poll` 正常，
+  `futex_wait` 说明有 `join`/锁没解开，`monitor_mtp_read` 说明 MTP 线程等在驱动读里。
+- 细节排障见 [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) §14，新机流程见
+  [NEW-DEVICE-PLAN.md](docs/NEW-DEVICE-PLAN.md) §6.7。
+

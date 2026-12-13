@@ -39,7 +39,7 @@ recovery 服务本体，电脑端是打包与预览工具，二者共享同一�
 | `skyward-programs`    | 从手机自己的分区读出 init 脚本与服务描述（`skyward keys` 的数据源）——密钥程序怎么启动由手机分区决定，不写死。                                                                                    |
 | `skyward-files`       | 文件管理器语义：复制/移动/删除，保留 owner、权限、时间、xattr、SELinux label。                                                                                                                   |
 | `skyward-net`         | wpa_supplicant 控制接口（扫描/连接/事件）、HTTPS 下载、GitHub release 检查（Skyward 自身在线更新）。                                                                                             |
-| `skyward-mtp`         | MTP 协议应答层：设备属性、存储、文件读写重命名——电脑传文件的协议实现。                                                                                                                           |
+| `skyward-mtp`         | MTP 协议应答层：设备属性、存储、文件读写重命名——电脑传文件的协议实现。两条传输后端：内核 `f_mtp`（`kernel.rs`，经 `/dev/mtp_usb`，驱动自己搬文件）与 functionfs（`usb.rs`，字节都过本进程），由 `link.rs` 统一。 |
 | `skyward-omapi`       | **反向服务**：Skyward 自己实现 secure element（OMAPI）服务，供手机里的程序通过服务目录使用。                                                                                                     |
 | `skyward-backup`      | 备份归档：data 文件带全部元数据打包/恢复，EFS 分区备份。                                                                                                                                         |
 | `skyward-systems`     | **双系统**：第二系统装在 data 分区 area 文件里，安装/切换/卸载；切换只改写 boot+init_boot。                                                                                                      |
@@ -67,12 +67,20 @@ recovery 服务本体，电脑端是打包与预览工具，二者共享同一�
 | `target/`          | 构建产物（gitignore）。                                                                                                                                                       |
 | 根目录             | `Cargo.toml`（workspace + release profile + `unused_dependencies="deny"`）、`rust-toolchain.toml`（Rust 1.100.0 锁定）、双语 README、`CONTRIBUTING.md`（仓库约束）、LICENSE。 |
 
-## 四条关键数据流
+## 五条关键数据流
 
 1. **打包链**（电脑）：`devices/x.toml [stock]` → `skyward-pack stock`（下载 OTA 包 → 提取 recovery → SHA-256 校验）→ `skyward-pack recovery`（ramdisk 替换 + AVB footer）→ zip → fastboot 刷入
 2. **启动链**（手机）：bootloader → recovery 分区 → init 起 `/system/bin/recovery` → 读 misc BCB 请求 → 挂载 super 槽位分区 → `bring_up`（logd/固件分区/内核模块/owners/密钥库）→ `keys` 从分区读密钥程序描述 → `ui::run`
 3. **解密链**：解锁页 → `skyward-crypto`：keymint 开密钥服务 → unwrap vold key → fscrypt 挂载 data → gatekeeper/weaver 验证锁屏凭据 → 用户文件解密
 4. **双系统链**：安装包 zip（system.toml + boot.img + rootfs.img）→ `skyward-systems` 写入 data area 文件 → 静态 `system-init` 写 init_boot → 切换只改 boot/init_boot，vendor/super 不动
+
+还有一条横切的数据流，适配新机时最先碰到：
+
+5. **显示链**：`display.rs` 两套后端——`Kms`（DRM，高通常见）与 `Fb`（fbdev，MTK 常见）。
+   `Fb` 只在驱动报告的那一帧上画（`yoffset` 决定写哪帧），`FBIOBLANK` 一律不下发：
+   部分 MTK 驱动把 `POWERDOWN` 当睡眠，`UNBLANK` 叫不醒（begonia 实测）。
+   颜色通道是否互换由 `var.red.offset`/`var.blue.offset` 反推，但**以面板实际扫描顺序为准**，
+   两个方向都要在日志里留证据。
 
 ## 结构上的三个关键设计
 
