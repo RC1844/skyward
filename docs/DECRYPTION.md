@@ -434,11 +434,11 @@ TW_USE_FSCRYPT_POLICY := 1     # = FBE v1，与 fstab 的 :v1 一致
 | A-only 的 keys 发现 | ✅ | 日志不再报 `the phone has no slot`；改为 `system_ext is on no partition of this phone`（本机 system_ext 是 system 里的符号链接，跳过它继续） |
 | 设置位置可配 | ✅ | `[settings] path = "/mnt/vendor/persist/skyward"`；实测文件落在 `/mnt/vendor/persist/skyward/settings.json`（那里本来就有 TWRP 留下的 `TWRP/`） |
 | binderfs | ✅ | `ensure()` 挂 binderfs 并建 `binder`/`hwbinder`/`vndbinder`；实测 `/dev/binder → /dev/binderfs/binder`、`/dev/hwbinder → …` |
-| 起服务目录 | ⬜ 卡在 | `ask the service directory whether it knows android.hardware.light.ILights/default described: … the other side is gone` —— AIDL 的 servicemanager 没起来/起来即死 |
-| Keymaster HIDL 4.0 | ⬜ | 依赖上一步 |
+| 起服务目录 | ✅ | 描述照写、不再因「服务目录不在」中止；日志 `the service directory is told of 3 of the phone's own services` |
+| Keymaster HIDL 4.0 的发现 | ✅ | `secure::steps` 现在接受 `android.hardware.keymaster@4.0::IKeymasterDevice/default`（VINTF 实测如此），A-only 不再因缺 boot control 中止 |
 | fscrypt v1 装钥 | ⬜ | 依赖上一步 |
 | nopassword 的 CE | ⬜ | 依赖上一步 |
 
-下一步的入口很明确：让装好系统的 `/mnt/system/system/bin/servicemanager`（AIDL）在 recovery 里起来并注册
+当前卡点：`the phone has hardware services of the older kind, and no directory for them among the programs its scripts name` —— `hwservicemanager` 不在装好系统的 rc 里（它由 init 内建 rc 起），所以要照 TWRP 的做法给 recovery 自己的 rc/服务条目（`[[service]]` 或 `[delivered]` 式），而不是靠从手机脚本里找。
 （它需要的 `libbinder`/`libcutils` 等要按 `[libraries]`/bundle 的方式给它），此后
 `hwservicemanager`（HIDL）与两个 crypto HAL 才有地方注册。
