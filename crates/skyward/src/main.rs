@@ -557,6 +557,20 @@ fn bring_up(cfg: &DeviceConfig, slot: Option<skyward_vab::Slot>, found: Result<k
         }
         mounted.push((name.clone(), at));
     }
+    // The recovery's own description of how a program finds its libraries
+    // looks for the installed system at /system_root, where the recovery it
+    // was built for mounts it: a phone's own hardware services are linked
+    // against the libraries there, and the ones this side mounts it at are
+    // not looked in.
+    if let Some((_, at)) = mounted.iter().find(|(name, _)| name == "system") {
+        let root = Path::new("/system_root");
+        std::fs::create_dir_all(root).with_context(|| format!("make {}", root.display()))?;
+        if let Err(e) = skyward_block::mount::bind(at, root) {
+            skyward_sys::kmsg(&format!("the installed system is not shown at {}: {e:#}", root.display()))?;
+        } else {
+            skyward_sys::kmsg(&format!("the installed system is also shown at {}", root.display()))?;
+        }
+    }
     let props = match slot {
         Some(slot) => skyward_info::installed_props(slot)?,
         None => skyward_info::installed_props_at(&mounted)?,
