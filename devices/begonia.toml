@@ -141,5 +141,6 @@ paths = ["/dev/teei_client", "/dev/teei_config", "/dev/teei_fp"]
 # The recovery's own logd runs the buffers of the programs this side starts
 # as well as its own, and a program of the phone's says why it stopped only
 # there: the hardware services of the older kind give their reasons to it and
-# nothing else. Its libraries are the recovery's own, which carry it.
-libraries = []
+# nothing else. It asks for a library of the system_ext partition, which a
+# recovery's linker finds in none of its own folders: it is put beside them.
+libraries = ["/mnt/system/system/system_ext/lib64/libaed.so"]
