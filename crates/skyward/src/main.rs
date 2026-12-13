@@ -721,9 +721,31 @@ fn start_logd(logd: &skyward_config::Logd) -> Result<()> {
     for library in &logd.libraries {
         services::place(Path::new(library), Path::new(RECOVERY_LIBRARIES))?;
     }
-    skyward_sys::set_prop("ctl.start", "logd")?;
-    skyward_sys::wait_prop("logd.ready", "true", LOGD_READY)?;
-    skyward_sys::kmsg(&format!("logd runs with {} libraries of the installed system", logd.libraries.len()))
+    // init starts its logd as an account of its own, which a recovery's
+    // users do not carry, and a service that cannot take its account stops
+    // at once: the log is started here instead, as the recovery starts the
+    // programs of the phone's own, and the folders it makes its sockets in
+    // are made for it.
+    std::fs::create_dir_all("/dev/socket").with_context(|| "make /dev/socket")?;
+    if !Path::new("/dev/event-log-tags").exists() {
+        std::fs::write("/dev/event-log-tags", "# content owned by logd\n").with_context(|| "make /dev/event-log-tags")?;
+    }
+    let mut child = std::process::Command::new("/system/bin/logd");
+    child.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let started = child.spawn().context("start logd")?;
+    // It runs on its own from here: the recovery keeps its own handle to
+    // know it is there, and the sockets say when it takes them.
+    let pid = started.id();
+    std::mem::forget(started);
+    let beginning = std::time::Instant::now();
+    while !Path::new("/dev/socket/logdr").exists() {
+        if beginning.elapsed() > LOGD_READY {
+            skyward_sys::kmsg(&format!("logd has run for {} milliseconds and has taken no socket", beginning.elapsed().as_millis()))?;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    skyward_sys::kmsg(&format!("logd runs as pid {pid} with {} libraries of the installed system", logd.libraries.len()))
 }
 
 /// Put the libraries the phone keeps where a recovery's loader does not
