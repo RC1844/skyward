@@ -497,3 +497,26 @@ dandelion 是**同一颗 MTK/beanpod 路线**的机器（Helio G25 + keymaster@4
 前置条件（本轮已具备）：`hwservicemanager.ready=true`、`teei_daemon` 在跑、keymaster 服务在跑
 （当前以 root 启动，见提交 `87e67c1`；改回 `system` 需要先把它要用的 `/mnt/vendor/persist/fdsd`
 之类的目录交给 `system`）。
+### 12.3 探针实测与发现的最后一个接口错误
+
+真机跑 `/tmp/skyward keymint`（先 `cp /system/bin/recovery /tmp/skyward`）得到：
+
+```
+Error: neither key service answered: the newer one look up android.hardware.security.keymint.IKeyMintDevice/default: the other side is gone
+Caused by: 0: look up android.hardware.keymaster@4.0::IKeymasterDevice/default
+           1: the other side is gone
+```
+
+而此时 `pidof hwservicemanager`=385、`pidof android.hardware.keymaster@4.0-service.beanpod`=402 都在跑，
+`hwservicemanager.ready=true`。`the other side is gone` 是 binder 的 `DEAD_REPLY`。
+
+**根因**：HIDL 的服务目录是 **`hwservicemanager`，它在 `/dev/hwbinder` 上**；
+`crates/skyward-binder/src/driver.rs` 里本来就有 `Binder::hardware()`（打开 `/dev/hwbinder`），
+但 `skyward_crypto::Service::open(&binder)` 把调用方给的那个 **AIDL `/dev/binder`** 直接传给了
+`keymaster::Keymaster::open`，于是 HIDL 查找发到了错的驱动上。
+
+**改法**（下一处代码改动，很小）：给 `Service` 加一个从硬件驱动打开的构造
+（`Service::open_hardware(&Binder) -> Result<Service>`，内部 `keymaster::Keymaster::open(binder)`），
+`Service::open` 先试 AIDL 的 `keymint`，失败后由调用方保留一个 `Binder::hardware()` 的局部变量再调它
+（`Keymaster<'a>` 借那个 Binder，所以两者都要活到用完）。
+调用点：`crates/skyward/src/decrypt.rs`（两处）、`crates/skyward/src/main.rs`（`Cmd::Keymint` 与 `Cmd::Data`）。
