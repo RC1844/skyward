@@ -128,3 +128,12 @@ data_skipped = ["extm", "vendor/thh", "vendor/key_provisioning", "vendor/fpdata"
 # partition, which its own table mounts and which outlasts a wipe of the
 # others. The folder is made on the first write.
 path = "/mnt/vendor/persist/skyward"
+# The phone's secure world is reached through these nodes, which the kernel
+# makes root's alone: the hardware services that use the keys run as the
+# accounts the installed system's scripts name, so the nodes are given the
+# account and the mode the phone's own init gives them.
+[[owners]]
+user = "system"
+group = "system"
+mode = 0o660
+paths = ["/dev/teei_client", "/dev/teei_config", "/dev/teei_fp"]
