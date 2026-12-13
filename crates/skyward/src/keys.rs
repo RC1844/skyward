@@ -96,6 +96,16 @@ fn read_at(mounted: &[(String, PathBuf)], libraries: Option<&Path>) -> Result<Ph
         };
         partitions.push(Partition::mounted(name, &at));
     }
+    // The installed system's own scripts name what a recovery has to start
+    // itself, the hardware services' directory among them, and they are read
+    // from where the partition keeps them: a path of the system's own is
+    // then given back as the one this side has it at.
+    if let Some((_, at)) = mounted.iter().find(|(named, _)| named == "system") {
+        let inside = at.join("system");
+        if fs::exists(&inside).unwrap_or(false) {
+            partitions.push(Partition::mounted("system", &inside));
+        }
+    }
     Phone::read(partitions, properties, libraries)
 }
 
