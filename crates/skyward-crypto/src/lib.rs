@@ -46,6 +46,13 @@ impl<'a> Service<'a> {
         }
     }
 
+    /// The older key service, which a phone whose firmware predates KeyMint
+    /// serves: it is a hardware service, and is reached over the driver the
+    /// hardware services talk over, not the one the newer layout uses.
+    pub fn open_hardware(binder: &'a skyward_binder::driver::Binder) -> anyhow::Result<Service<'a>> {
+        keymaster::Keymaster::open(binder).map(Service::Old)
+    }
+
     /// Turn a key the storage hardware alone can use into the form it takes
     /// for this start of the phone.
     pub fn ephemeral_storage_key(&self, key: &[u8]) -> anyhow::Result<Vec<u8>> {

@@ -59,7 +59,13 @@ impl Decryptor {
 pub fn with_key_service<T>(work: impl FnOnce(&Service) -> Result<T>) -> Result<T, String> {
     let done = (|| {
         let binder = Binder::open()?;
-        let service = Service::open(&binder)?;
+        // The older key service answers over the driver the hardware services
+        // talk over, the newer one over the other: whichever the phone serves.
+        let hardware = Binder::hardware()?;
+        let service = match Service::open(&binder) {
+            Ok(service) => service,
+            Err(newer) => Service::open_hardware(&hardware).map_err(|older| older.context(format!("the newer key service did not answer: {newer:#}")))?,
+        };
         work(&service)
     })();
     done.map_err(|e| format!("{e:#}"))
@@ -76,7 +82,13 @@ pub fn with_data_keys<T>(work: impl FnOnce(Option<&Service>) -> Result<T>) -> Re
             return work(None);
         }
         let binder = Binder::open()?;
-        let service = Service::open(&binder)?;
+        // The older key service answers over the driver the hardware services
+        // talk over, the newer one over the other: whichever the phone serves.
+        let hardware = Binder::hardware()?;
+        let service = match Service::open(&binder) {
+            Ok(service) => service,
+            Err(newer) => Service::open_hardware(&hardware).map_err(|older| older.context(format!("the newer key service did not answer: {newer:#}")))?,
+        };
         work(Some(&service))
     })();
     done.map_err(|e| format!("{e:#}"))
