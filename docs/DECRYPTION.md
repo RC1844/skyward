@@ -668,7 +668,15 @@ what was entered did not open the user's files: the secure world does not recogn
 `enroll` 也一并拒绝（AOSP 的升级曲线从 30 秒起、按次翻倍，TEE 各家可以更长）。**在它能给出一个
 成功回应之前，再画图案都是白花次数**。
 
+同一轮里还核对了两件事：
+
+- **回复确实是“拒绝”而不是我们读错**：把 enroll 回复里那 24 字节抓下来是
+  `ff ff ff ff 00 00 00 00` + 16 个 0 —— 也就是 `{code = -1, timeout = 0, 空 payload}`，一个字段不差。
+- **换调用者身份没有用**：先用 root 打开 `/dev/binder`（只有 root 能开），再 `setuid(1000)` 以 system
+  身份发同一个请求，回应一模一样。
+
 要等到的信号很明确：`/tmp/skyward gatekeeper --enroll 999999` 打出
 `Flat: the enrollment answered 0, writing NN bytes` 并按写回校验为 `0`——那时 TEE 又开始答话了，
 再画一次才有意义。
+
 

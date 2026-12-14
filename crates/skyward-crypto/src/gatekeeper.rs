@@ -113,25 +113,6 @@ fn ask_hardware(slot: u32, enrolled: &[u8], password: &[u8]) -> Message {
 /// holding nothing there before it: the handle it holds now and the
 /// password that goes with it are given empty, which is how a slot it has
 /// never seen is filled.
-fn ask_hardware_enroll(slot: u32, desired: &[u8]) -> Message {
-    let mut call = Message::call(HARDWARE_SERVICE);
-    call.u32(slot);
-    call.bytes(&[]);
-    call.bytes(&[]);
-    call.bytes(desired);
-    call
-}
-
-/// What the older kind answered to a check, without reading the note.
-fn hardware_code(read: &mut Answer) -> Result<i32> {
-    read.status().context("have the secure world check the credential")?;
-    let answer = read.pointed().context("read what the secure world said about the credential")?;
-    if answer.len() < ANSWER_BYTES {
-        bail!("the secure world answered {} bytes about the credential", answer.len());
-    }
-    Ok(i32::from_le_bytes(answer[0..4].try_into().expect("four bytes")))
-}
-
 /// What the older kind answered: the note it wrote for a right answer.
 fn hardware_note(read: &mut Answer) -> Result<Token> {
     read.status().context("have the secure world check the credential")?;
@@ -200,28 +181,6 @@ fn answer(bytes: &[u8]) -> Result<(i32, Vec<u8>)> {
     Ok((code, held))
 }
 
-/// What the older kind answered to an enrollment of a program's own, and to
-/// the checks of it: the codes it gave for what was written and for the
-/// same bytes hashed the way the framework hashes them.
-#[derive(Debug)]
-pub struct Rehearsed {
-    /// The handle it wrote for the enrollment.
-    pub handle: Vec<u8>,
-    /// The code it answered to the bytes as they were written.
-    pub written: i32,
-    /// The code it answered to those bytes hashed for the secure world.
-    pub hashed: i32,
-}
-
-/// What the older kind answered to a check of `password` against `handle`
-/// at `slot`, as a code rather than an error.
-#[cfg(target_os = "android")]
-fn back(device: &skyward_binder::driver::Handle, slot: u32, handle: &[u8], password: &[u8]) -> Result<i32> {
-    let reply = device.transact(HARDWARE_VERIFY, &ask_hardware(slot, handle, password)).context("check the password back")?;
-    hardware_code(&mut Answer::new(reply.bytes()))
-}
-
-/// The phone's credential service, as this program talks to it.
 #[cfg(target_os = "android")]
 pub enum Gatekeeper<'a> {
     Newer(skyward_binder::driver::Handle<'a>),
@@ -287,8 +246,8 @@ impl<'a> Gatekeeper<'a> {
                     continue;
                 }
             };
-            let (code, handle) = match answer(reply.bytes()) {
-                Ok((code, held)) => (code, held),
+            let _ = std::fs::write(format!("/skyward/run/enroll-{shape:?}.reply"), reply.bytes());
+            let (code, handle) = match answer(reply.bytes()) {                Ok(read) => read,
                 Err(e) => {
                     report.push_str(&format!("{shape:?}: the enrollment was not answered: {e:#}\n"));
                     continue;
@@ -298,7 +257,7 @@ impl<'a> Gatekeeper<'a> {
             if code != 0 {
                 continue;
             }
-            let mut once = |with: &[u8]| -> Result<i32> {
+            let once = |with: &[u8]| -> Result<i32> {
                 let mut call = Message::call(HARDWARE_SERVICE);
                 shape.write_uid(&mut call, slot);
                 call.bytes(&handle);
