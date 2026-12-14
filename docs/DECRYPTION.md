@@ -520,3 +520,38 @@ Caused by: 0: look up android.hardware.keymaster@4.0::IKeymasterDevice/default
 `Service::open` 先试 AIDL 的 `keymint`，失败后由调用方保留一个 `Binder::hardware()` 的局部变量再调它
 （`Keymaster<'a>` 借那个 Binder，所以两者都要活到用完）。
 调用点：`crates/skyward/src/decrypt.rs`（两处）、`crates/skyward/src/main.rs`（`Cmd::Keymint` 与 `Cmd::Data`）。
+### 12.4 只剩一环：HIDL 句柄（下一步的补丁已写好）
+
+钥的路径已经钉死，**不需要 `convertStorageKeyToEphemeral`**：
+
+```
+/data/unencrypted/mode      = aes-256-xts:aes-256-cts:v1   ← 没有 wrappedkey_v0
+/data/unencrypted/key/encrypted_key = 92 B                  ← 被 KM 钥包住的存储钥
+/data/unencrypted/key/keymaster_key_blob = 416 B            ← 那把 KM 钥
+```
+
+即：DE 钥 = `gcm_decrypt(keymaster_key_blob, APP_ID, nonce, encrypted_key)`，之后走 `fscrypt` v1 的
+session keyring 装钥。社区实现里 `ephemeral_storage_key` 对 v4.0 非 wrapped 机器就是**原样返回**，
+与本机 `mode` 一致，所以我们的 `data.rs::hardware_key()` 已经是正确形状。
+
+现在唯一失败的是**取 HIDL 句柄**：`hidl::find(&hardware, "android.hardware.keymaster@4.0::IKeymasterDevice", "default")`
+返回 `the other side is gone`（binder `DEAD_REPLY`），而此时 `hwservicemanager`(385) 与 `beanpod`(402)
+都在运行。DSH 侧要做的自检（一次编译即可定位）：
+
+```rust
+// crates/skyward-binder/src/hidl.rs，find 里第一步
+let directory = binder.directory()?;              // 现在是哪一个驱动、handle 几
+let _ = kmsg(&format!("hidl: directory is {} handle {}", node, directory.handle())); // 需要时加
+// 用 android.hidl.base@1.0::IBase 的 getInterfaceVersion 探一次 handle 0
+```
+
+- 若自检也 `DEAD_REPLY`：`Binder::hardware()` 打开的节点与 init 用的不是同一个。
+  固定成 `/dev/binderfs/hwbinder`（`driver::ensure()` 建的那个），不要走 `/dev/hwbinder` 符号链接；
+- 若自检成功、只有 `get()` 失败：对照 `android.hidl.manager@1.2::IServiceManager` 的方法表
+  （`get` 是 1，参数 `hidl_string` 名字 + `i32 -1` 版本），检查 `hidl::find` 里写的调用号与参数顺序；
+- 另外确认 `hwservicemanager` 是**我们自己起的那个**（`init.svc.hwservicemanager` 不是 init 的，
+  而是 Skyward 起的进程），它和客户端必须打开同一个 binderfs 实例。
+
+这一步通了之后，`/tmp/skyward keymint` 应打印 `keymaster … version 4 …`，`/tmp/skyward data` 应打印
+`/data/unencrypted/ref` 与算出的名字一致，随后 `stretching=nopassword` 的 CE 就能在 `/data/user/0`
+列出明文文件名。
