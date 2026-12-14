@@ -615,3 +615,32 @@ userdata 也被检查过并挂上：
 所以不带凭据时 `data` 只到 DE。给上真图案即可（`/tmp/skyward data --credential <图案>`，或刷入新镜像后
 在解密页上画）；**输错会被安全世界计数**，不要试猜。本机 `/data/user/0` 目前是空的（没装过应用数据），
 能拿来验的是 `/data/misc/vold/user_keys/ce/` 下那两级乱码名变成 `0/current`。
+
+### 12.6 CE 这一段：真机试了 5 次，还没过（2026-12-14 晚）
+
+解密页上画图案 → `gatekeeper@1.0::IGatekeeper::verify` → 每次都回 `-1`：
+
+```
+user 0's own files are asked to open with 4 characters entered
+what was entered did not open the user's files: the secure world does not recognise that credential
+  (it answered -1, and 0 bytes of note came with it)
+```
+
+一共试了 5 次（3 次按“再哈希成 gatekeeper 密码”，2 次连“拉伸值本身”一起试），**全部 `-1`**。
+每次日志都记到 `4 characters entered`，说明页面确实收下了 4 个点，不是控件漏笔。
+
+**一个关键的对照**：拿 `uid = 0xFFFFFFFF`、空 handle、空密码去问同一个服务，回的也是 `-1`。也就是说
+`-1` 是这枚 TEE 的**通用拒绝**，它不区分“这个槽没注册”“handle 不对”“密码不对”。所以“槽号对不对”
+“图案对不对”“拉伸值对不对”三件事，从外面分辨不出来。
+
+**这不是抄错了**：`F:\Work\Rom\skyward _redmi_begonia`（社区那版，能跑）的 `data.rs` 里这一段与我们**逐字相同**
+——`TYPED_SLOT + user`、`lock.enrolled`、`gatekeeper_password(stretched)`（`user-gk-authentication` 再哈希一次）。
+但**那台机没有锁屏**（`/data/unencrypted/key/stretching = nopassword` 只说明 DE 钥不需要用户输入，
+不等于没有锁屏——我们一开始就是在这里误判的），所以它的 CE 走的是 `stretched_without_credential()` 那条路，
+**带凭据的这条路在两个实现里都还没在真机上走通过**。
+
+**下一步要先分清是哪一半错**，而不是继续烧尝试次数（TEE 第 5 次之后会开始计时锁定，逐次加长）：
+
+1. 在**装好的系统**的锁屏上输一次同一个图案——成功即证明图案对（也就把锅交回我们这边）；
+   失败则是图案记错了，跟代码无关。
+2. 图案确认无误后，才有意义去试槽号（`100000+uid` 之外的可能）或拉伸参数的另一种读法，每次一次尝试。
