@@ -186,9 +186,18 @@ enum Cmd {
         alias: Option<String>,
     },
     /// Say what the phone's credential service answers, which takes no
-    /// credential and changes nothing.
+    /// credential and changes nothing; with `--enroll`, also write a
+    /// password of the program's own at that slot and check it back both
+    /// ways, which no credential of any user is touched by.
     #[cfg(target_os = "android")]
-    Gatekeeper,
+    Gatekeeper {
+        #[arg(long)]
+        enroll: Option<u32>,
+        /// Ask as this user rather than as the recovery's own, which some
+        /// secure worlds tell apart.
+        #[arg(long)]
+        as_uid: Option<u32>,
+    },
     /// Say what the phone's weaver says of itself, which reads no slot and
     /// changes nothing.
     #[cfg(target_os = "android")]
@@ -381,8 +390,19 @@ fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(target_os = "android")]
-        Cmd::Gatekeeper => {
+        Cmd::Gatekeeper { enroll, as_uid } => {
             let (binder, hardware) = (skyward_binder::driver::Binder::open()?, skyward_binder::driver::Binder::hardware()?);
+            if let Some(uid) = as_uid {
+                // The secure world may tell callers apart, and one that is
+                // asked by a program the phone does not expect may answer
+                // nothing while it answers the phone's own programs. The
+                // driver is taken before the change, as only root may open
+                // it; what the service sees is the user the call is made as.
+                if unsafe { libc::setuid(uid) } != 0 {
+                    anyhow::bail!("become user {uid}: {}", std::io::Error::last_os_error());
+                }
+                println!("asking as user {uid}");
+            }
             let gatekeeper = skyward_crypto::gatekeeper::Gatekeeper::open(&binder, &hardware)?;
             println!("the credential service answers for {}", gatekeeper.serves()?);
             match gatekeeper.version() {
@@ -397,6 +417,15 @@ fn main() -> Result<()> {
             match gatekeeper.verify(NOBODY, &[], &[]) {
                 Ok(_) => println!("it took a credential belonging to no one"),
                 Err(e) => println!("asked about a credential belonging to no one it says: {e:#}"),
+            }
+            if let Some(slot) = enroll {
+                // A password of the program's own, as four bytes: the calls
+                // it goes through are the ones a screen lock's own go
+                // through, and no slot that holds one is touched.
+                match gatekeeper.rehearse(slot, b"a password of the program`s own, thirty-two bytes") {
+                    Ok(report) => print!("{report}"),
+                    Err(e) => println!("a password of the program's own at slot {slot} was not taken: {e:#}"),
+                }
             }
             Ok(())
         }

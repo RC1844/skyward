@@ -644,3 +644,31 @@ what was entered did not open the user's files: the secure world does not recogn
 1. 在**装好的系统**的锁屏上输一次同一个图案——成功即证明图案对（也就把锅交回我们这边）；
    失败则是图案记错了，跟代码无关。
 2. 图案确认无误后，才有意义去试槽号（`100000+uid` 之外的可能）或拉伸参数的另一种读法，每次一次尝试。
+
+### 12.7 认识停下来的一步：这枚 Gatekeeper 现在对什么都回 -1（2026-12-14 夜）
+
+试槽号和拉伸之前，先做了一次**不碰任何用户凭据**的探针：在 `999999` 这个谁也不用的槽上
+**自己注册**一个密码再验回来（`/tmp/skyward gatekeeper --enroll 999999`）。结论比预期重要：
+
+| 调用 | 形状 | 回应 |
+| --- | --- | --- |
+| `enroll(uid, handle, current, desired)` | 4 个参数 | 事务被接受，**回答 `-1`，handle 0 字节** |
+| `enroll(uid, challenge, handle, current, desired)` | 多一个 u64 | **`EINVAL`**（HIDL 编解码当场拒绝，参数个数不对） |
+| `verify(uid, challenge, handle, password)` | 4 个参数 | 事务被接受，回答 `-1`（我们一直在用的形状） |
+| `verify(uid, handle, password)` | 3 个参数 | **`EINVAL`** |
+
+也就是说：
+
+1. **我们两个调用的参数形状是对的**——错的形状会被编解码层当场 `EINVAL` 退回，而我们的没被退。
+2. 在这个前提下，**服务对所有请求一律回 `-1`**：空 handle、空密码、谁也不用的槽、4 字节与 32 字节的
+   新密码、以 root 问、以 `1000`（system）问，全是 `-1`。
+3. 所以之前那 5 次“图案不对”**不构成证据**：那可能是“服务此刻什么都没答应”，而不是“密码不符”。
+
+最可能的原因是 **TEE 侧的速率限制**：`gatekeeper` 的 TEE 实现在失败若干次后进入冷却，冷却期间连
+`enroll` 也一并拒绝（AOSP 的升级曲线从 30 秒起、按次翻倍，TEE 各家可以更长）。**在它能给出一个
+成功回应之前，再画图案都是白花次数**。
+
+要等到的信号很明确：`/tmp/skyward gatekeeper --enroll 999999` 打出
+`Flat: the enrollment answered 0, writing NN bytes` 并按写回校验为 `0`——那时 TEE 又开始答话了，
+再画一次才有意义。
+

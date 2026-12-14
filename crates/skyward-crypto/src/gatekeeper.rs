@@ -30,6 +30,8 @@ const INSTANCE: &str = "default";
 /// The method that checks a credential, as each kind numbers its methods.
 const VERIFY: u32 = 4;
 const HARDWARE_VERIFY: u32 = 2;
+/// The method that writes a credential, as the older kind numbers it.
+const HARDWARE_ENROLL: u32 = 1;
 
 /// How the older kind answers.
 const RIGHT: i32 = 0;
@@ -107,6 +109,29 @@ fn ask_hardware(slot: u32, enrolled: &[u8], password: &[u8]) -> Message {
     call
 }
 
+/// The call that has the older kind write `desired` at `slot`, the phone
+/// holding nothing there before it: the handle it holds now and the
+/// password that goes with it are given empty, which is how a slot it has
+/// never seen is filled.
+fn ask_hardware_enroll(slot: u32, desired: &[u8]) -> Message {
+    let mut call = Message::call(HARDWARE_SERVICE);
+    call.u32(slot);
+    call.bytes(&[]);
+    call.bytes(&[]);
+    call.bytes(desired);
+    call
+}
+
+/// What the older kind answered to a check, without reading the note.
+fn hardware_code(read: &mut Answer) -> Result<i32> {
+    read.status().context("have the secure world check the credential")?;
+    let answer = read.pointed().context("read what the secure world said about the credential")?;
+    if answer.len() < ANSWER_BYTES {
+        bail!("the secure world answered {} bytes about the credential", answer.len());
+    }
+    Ok(i32::from_le_bytes(answer[0..4].try_into().expect("four bytes")))
+}
+
 /// What the older kind answered: the note it wrote for a right answer.
 fn hardware_note(read: &mut Answer) -> Result<Token> {
     read.status().context("have the secure world check the credential")?;
@@ -131,6 +156,69 @@ fn hardware_note(read: &mut Answer) -> Result<Token> {
     }
     let note = read.pointed().context("read the note the secure world wrote")?;
     Token::of(note)
+}
+
+#[cfg(target_os = "android")]
+/// The ways the older kind's calls have been laid out: the numbers of them
+/// a version took before the runs of bytes, one of which is the challenge a
+/// check may carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// The uid alone before the runs.
+    Flat,
+    /// The uid and a challenge before the runs.
+    Challenge,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 2] = [Shape::Flat, Shape::Challenge];
+
+    /// The uid, and the challenge where this shape has one.
+    fn write_uid(self, call: &mut Message, slot: u32) {
+        call.u32(slot);
+        if self == Shape::Challenge {
+            call.u64(0);
+        }
+    }
+}
+
+/// The code an answer carries and the run of bytes in it: what the older
+/// kind writes as a 24-byte answer, whether to an enrollment or a check.
+fn answer(bytes: &[u8]) -> Result<(i32, Vec<u8>)> {
+    let mut read = Answer::new(bytes);
+    read.status().context("whether the call was taken")?;
+    let answered = read.pointed().context("what the call came to")?;
+    if answered.len() < ANSWER_BYTES {
+        bail!("the secure world answered {} bytes, and one of its answers is {ANSWER_BYTES}", answered.len());
+    }
+    let code = i32::from_le_bytes(answered[0..4].try_into().expect("four bytes"));
+    let length = u32::from_le_bytes(answered[NOTE_LENGTH].try_into().expect("four bytes"));
+    let held = match length {
+        0 => Vec::new(),
+        _ => read.pointed().context("the run of bytes the answer carries")?.to_vec(),
+    };
+    Ok((code, held))
+}
+
+/// What the older kind answered to an enrollment of a program's own, and to
+/// the checks of it: the codes it gave for what was written and for the
+/// same bytes hashed the way the framework hashes them.
+#[derive(Debug)]
+pub struct Rehearsed {
+    /// The handle it wrote for the enrollment.
+    pub handle: Vec<u8>,
+    /// The code it answered to the bytes as they were written.
+    pub written: i32,
+    /// The code it answered to those bytes hashed for the secure world.
+    pub hashed: i32,
+}
+
+/// What the older kind answered to a check of `password` against `handle`
+/// at `slot`, as a code rather than an error.
+#[cfg(target_os = "android")]
+fn back(device: &skyward_binder::driver::Handle, slot: u32, handle: &[u8], password: &[u8]) -> Result<i32> {
+    let reply = device.transact(HARDWARE_VERIFY, &ask_hardware(slot, handle, password)).context("check the password back")?;
+    hardware_code(&mut Answer::new(reply.bytes()))
 }
 
 /// The phone's credential service, as this program talks to it.
@@ -173,6 +261,68 @@ impl<'a> Gatekeeper<'a> {
             Gatekeeper::Newer(device) => skyward_binder::service::interface(device),
             Gatekeeper::Older(device) => skyward_binder::hidl::describes(device),
         }
+    }
+
+    /// Report, line by line, what the older kind answers to its own
+    /// enrollment and to a check of it with the arguments laid out each way
+    /// the call may be laid out: four numbers of arguments have been seen
+    /// in the versions of what serves them, and the shapes are told apart
+    /// at a slot the phone holds nothing at, so no credential of any user
+    /// is touched and no try of theirs is spent.
+    pub fn rehearse(&self, slot: u32, password: &[u8]) -> Result<String> {
+        let Gatekeeper::Older(device) = self else {
+            bail!("only the older kind's calls are rehearsed here, and this phone serves the newer kind")
+        };
+        let mut report = String::new();
+        for shape in Shape::ALL {
+            let mut call = Message::call(HARDWARE_SERVICE);
+            shape.write_uid(&mut call, slot);
+            call.bytes(&[]);
+            call.bytes(&[]);
+            call.bytes(password);
+            let reply = match device.transact(HARDWARE_ENROLL, &call) {
+                Ok(reply) => reply,
+                Err(e) => {
+                    report.push_str(&format!("{shape:?}: the enrollment was not answered: {e:#}\n"));
+                    continue;
+                }
+            };
+            let (code, handle) = match answer(reply.bytes()) {
+                Ok((code, held)) => (code, held),
+                Err(e) => {
+                    report.push_str(&format!("{shape:?}: the enrollment was not answered: {e:#}\n"));
+                    continue;
+                }
+            };
+            report.push_str(&format!("{shape:?}: the enrollment answered {code}, writing {} bytes\n", handle.len()));
+            if code != 0 {
+                continue;
+            }
+            let mut once = |with: &[u8]| -> Result<i32> {
+                let mut call = Message::call(HARDWARE_SERVICE);
+                shape.write_uid(&mut call, slot);
+                call.bytes(&handle);
+                call.bytes(with);
+                let reply = device.transact(HARDWARE_VERIFY, &call).context("check the password back")?;
+                Ok(answer(reply.bytes())?.0)
+            };
+            let written = match once(password) {
+                Ok(code) => code,
+                Err(e) => {
+                    report.push_str(&format!("{shape:?}: the check was not answered: {e:#}\n"));
+                    continue;
+                }
+            };
+            let hashed = match once(&crate::user::gatekeeper_password(password)) {
+                Ok(code) => code,
+                Err(e) => {
+                    report.push_str(&format!("{shape:?}: the check was not answered: {e:#}\n"));
+                    continue;
+                }
+            };
+            report.push_str(&format!("{shape:?}: checked back as written {written}, hashed {hashed}\n"));
+        }
+        Ok(report)
     }
 
     /// Which version of its interface the newer kind serves, which it
