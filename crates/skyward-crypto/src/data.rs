@@ -552,7 +552,7 @@ fn open_user_files(service: &Service, user: u32, credential: Option<&[u8]>, owne
     let files = crate::fscrypt::Files::of(mode.trim());
     let dir = Path::new(USER_KEYS).join("ce").join(user.to_string()).join("current");
     let stored = StoredKey::load(&dir).with_context(|| format!("read the key in {}", dir.display()))?;
-    let raw = stored.unwrap(Unwrap::<Service>::Secret(&file_secret)).with_context(|| format!("unwrap the key in {}", dir.display()))?;
+    let raw = stored.unwrap_with(service, &file_secret).with_context(|| format!("unwrap the key in {}", dir.display()))?;
     let raw = match files.wrapped {
         true => service.ephemeral_storage_key(&raw).with_context(|| format!("make the key in {} usable now", dir.display()))?,
         false => raw,

@@ -144,7 +144,17 @@ impl<'a> Gatekeeper<'a> {
     pub fn open(binder: &'a skyward_binder::driver::Binder, hardware: &'a skyward_binder::driver::Binder) -> Result<Gatekeeper<'a>> {
         use skyward_binder::{hidl, service};
         let not_running = |name: &str| format!("{name} is not running; the phone's credential service has to be started first");
-        if service::declared(binder, SERVICE)? {
+        // A recovery may run with no directory of the newer kind at all: one
+        // whose own init mounted none of the driver never had one, and a
+        // phone whose credential service is of the older kind does not need
+        // it. A directory that is not there describes nothing, which leaves
+        // the older kind to be reached over the other driver.
+        let newer = match service::declared(binder, SERVICE) {
+            Ok(described) => described,
+            Err(e) if skyward_binder::driver::unreached(&e) => false,
+            Err(e) => return Err(e),
+        };
+        if newer {
             let device = service::find(binder, SERVICE)?.with_context(|| not_running(SERVICE))?;
             return Ok(Gatekeeper::Newer(device));
         }

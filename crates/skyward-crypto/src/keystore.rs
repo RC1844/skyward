@@ -124,7 +124,29 @@ impl StoredKey {
                     .context("this key is wrapped by a secret, and none was given")?;
                 service.gcm_decrypt(blob, &self.app_id(&[]), nonce, body)
             }
+            // A key the phone's own key service holds is not opened by a
+            // secret alone, however short the way to it looks.
+            Unwrap::Secret(_) if self.key_blob.is_some() => {
+                bail!("the key service holds this key, and a secret alone does not open it")
+            }
             Unwrap::Secret(secret) => decrypt_with_secret(&self.app_id(secret), nonce, body),
+        }
+    }
+
+    /// The key itself, where a secret and the phone's key service may both
+    /// guard it: Android 10 and later wrap every key with the key service,
+    /// bound to the directory's own hash and to the secret the credential
+    /// leads to, and a phone of 9 and older wrapped it in software instead
+    /// and kept no blob for the key service. Which of the two it was is
+    /// what the directory holds, not what this expects it to.
+    pub fn unwrap_with<K: Decryptor>(&self, service: &K, secret: &[u8]) -> Result<Vec<u8>> {
+        if self.encrypted.len() < NONCE_BYTES + TAG_BYTES {
+            bail!("the wrapped key is {} bytes, too few to hold anything", self.encrypted.len());
+        }
+        let (nonce, body) = self.encrypted.split_at(NONCE_BYTES);
+        match &self.key_blob {
+            Some(blob) => service.gcm_decrypt(blob, &self.app_id(secret), nonce, body),
+            None => decrypt_with_secret(&self.app_id(secret), nonce, body),
         }
     }
 }
@@ -224,6 +246,36 @@ mod tests {
         let s = stored(b"x", vec![0; NONCE_BYTES + TAG_BYTES + 32]);
         let said = format!("{:#}", s.unwrap(Unwrap::Hardware(&NoService)).unwrap_err());
         assert!(said.contains("wrapped by a secret"), "{said}");
+    }
+
+    /// A key service that says it was asked, and nothing else.
+    struct Asked;
+
+    impl Decryptor for Asked {
+        fn gcm_decrypt(&self, _: &[u8], _: &[u8], _: &[u8], _: &[u8]) -> Result<Vec<u8>> {
+            bail!("the key service was asked")
+        }
+    }
+
+    /// A directory that keeps a blob for the key service is one the key
+    /// service holds the key of, whatever secret is given with it.
+    #[test]
+    fn a_key_with_a_blob_is_never_opened_in_software() {
+        let mut s = stored(b"dir", vec![0; NONCE_BYTES + TAG_BYTES + 32]);
+        s.key_blob = Some(vec![9; 416]);
+        assert!(format!("{:#}", s.unwrap(Unwrap::<NoService>::Secret(b"s")).unwrap_err()).contains("the key service holds this key"));
+        assert!(format!("{:#}", s.unwrap_with(&Asked, b"s").unwrap_err()).contains("the key service was asked"));
+    }
+
+    /// A directory that keeps none is one the secret alone opens, which is
+    /// what the phones before 10 wrote.
+    #[test]
+    fn a_key_with_no_blob_is_opened_in_software_by_the_secret() {
+        let key = [0x44u8; 32];
+        let mut pre_key = hash_with_prefix(SECDISCARDABLE_PREFIX, b"dir");
+        pre_key.extend_from_slice(b"s");
+        let s = stored(b"dir", wrap(&pre_key, &[5; NONCE_BYTES], &key));
+        assert_eq!(s.unwrap_with(&Asked, b"s").unwrap(), key.to_vec());
     }
 
     #[test]
