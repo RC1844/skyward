@@ -562,11 +562,12 @@ let _ = kmsg(&format!("hidl: directory is {} handle {}", node, directory.handle(
 
 ```
 /data is mounted already
+the key for the files that belong to no one user is named 0180ac5cd279255d0000000000000000, as /data/unencrypted/ref records
 user 0's own files stay closed
 ```
 
-第一行是因为 `/data` 早被恢复服务自己挂上了；第二行是**本机的实情**：号主 0 设了图案锁，
-CE 要等那个图案（见本节末）。
+第一行是因为 `/data` 早被恢复服务自己挂上了（干净的一轮会先打印检查结果与挂载点）；第二行就是验收——
+名字对上了才会打印，对不上是错误；第三行是**本机的实情**：号主 0 设了图案锁，CE 要等那个图案（见本节末）。
 
 **§12.4 的 `DEAD_REPLY` 是旧二进制造成的**：`/tmp/skyward` 是 12-13 22:06 的，早于 `b7203a6`
 （12-14 06:06）那次「HIDL 走硬件驱动」的改动。换成当前 HEAD 编出的二进制后，句柄一次就拿到，

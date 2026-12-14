@@ -205,6 +205,12 @@ pub struct Opening {
     /// How it was mounted, where this mounted it rather than an earlier
     /// run of the recovery.
     pub mounted: Option<Opened>,
+    /// The name the kernel gave the key for the files that belong to no one
+    /// user, where the phone encrypts its files. It is the name the phone
+    /// recorded for that key, so its being here at all is the check that the
+    /// key the secure world unwrapped is the one the disk was written with;
+    /// a key that did not match is refused before this is reached.
+    pub shared: Option<[u8; crate::fscrypt::NAME_BYTES]>,
     /// The users whose own files are still closed, the owner first.
     pub closed: Vec<Closed>,
 }
@@ -231,10 +237,10 @@ pub fn open_without_credential(keys: Option<&Service>) -> Result<Opening> {
         if Path::new(SHARED_STORAGE).join(OWNER.to_string()).is_dir() {
             show_owner_storage()?;
         }
-        return Ok(Opening { mounted, closed: Vec::new() });
+        return Ok(Opening { mounted, shared: None, closed: Vec::new() });
     }
     let service = key_service(keys)?;
-    open_shared(service)?;
+    let shared = open_shared(service)?;
     let mut closed = Vec::new();
     let mut owner = Note::default();
     for user in open_users(service)? {
@@ -249,7 +255,7 @@ pub fn open_without_credential(keys: Option<&Service>) -> Result<Opening> {
             Some(lock) => closed.push(Closed { user, lock: lock.kind, made_up: made_up(user, &protector.id), why: None }),
         }
     }
-    Ok(Opening { mounted, closed: open_made_up(service, closed, &owner) })
+    Ok(Opening { mounted, shared: Some(shared), closed: open_made_up(service, closed, &owner) })
 }
 
 /// Open the own files of `user` with what they typed at their screen lock

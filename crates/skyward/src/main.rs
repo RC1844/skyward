@@ -438,6 +438,10 @@ fn main() -> Result<()> {
                 }
                 None => println!("{} is mounted already", data::MOUNT),
             }
+            if let Some(name) = opening.shared {
+                let named: String = name.iter().map(|b| format!("{b:02x}")).collect();
+                println!("the key for the files that belong to no one user is named {named}, as {}/unencrypted/ref records", data::MOUNT);
+            }
             let mut closed = opening.closed;
             let asked = closed.iter().find(|c| !c.made_up).map(|c| c.user);
             if let (Some(credential), Some(user), Some(service)) = (&credential, asked, &service) {
