@@ -93,12 +93,12 @@ efs = [
 data_skipped = ["extm", "vendor/thh", "vendor/key_provisioning", "vendor/fpdata", "mofp"]
 
 # The nodes the phone's secure world is reached through are made by the
-# kernel as system:system, 0660, with the recovery's own ueventd rules
-# applied (checked on the phone: /dev/teei_client, /dev/teei_config and
-# /dev/teei_fp), so no [[owners]] table is needed to hand them over. The
-# programs that use the phone's keys are started as the installed system's
-# own init scripts say, which the recovery reads off the partitions it
-# mounts; naming them here again would have it start them twice.
+# kernel as root's alone; the phone's own init gives them to the accounts
+# its hardware services run as, and the [[owners]] table below does the
+# same here. The programs that use the phone's keys are started as the
+# installed system's own init scripts say, which the recovery reads off the
+# partitions it mounts; naming them here again would have it start them
+# twice.
 #
 # There is no [wlan] table: the phone's WLAN is driven by MediaTek's own
 # stack (conninfra), which the recovery's kernel does not carry, and no
@@ -131,12 +131,28 @@ path = "/mnt/vendor/persist/skyward"
 # The phone's secure world is reached through these nodes, which the kernel
 # makes root's alone: the hardware services that use the keys run as the
 # accounts the installed system's scripts name, so the nodes are given the
-# account and the mode the phone's own init gives them.
+# account and the mode the phone's own init gives them (vendor/etc/init/
+# microtrust_begonia.rc, `on fs`).
 [[owners]]
 user = "system"
 group = "system"
 mode = 0o660
-paths = ["/dev/teei_client", "/dev/teei_config", "/dev/teei_fp"]
+paths = ["/dev/teei_client", "/dev/teei_config", "/dev/teei_fp", "/dev/tz_vfs"]
+# The gatekeeper service runs as system and opens this one itself: the
+# phone's own init gives it to system:drmrpc, 0666. Left as root's alone,
+# the service answers every check with its general failure.
+[[owners]]
+user = "system"
+group = "drmrpc"
+mode = 0o666
+paths = ["/dev/isee_tee0"]
+# The keymaster service runs as root, and this node is given to
+# system:drmrpc all the same, as the phone's own init does.
+[[owners]]
+user = "system"
+group = "drmrpc"
+mode = 0o600
+paths = ["/dev/ut_keymaster"]
 [logd]
 # The recovery's own logd runs the buffers of the programs this side starts
 # as well as its own, and a program of the phone's says why it stopped only

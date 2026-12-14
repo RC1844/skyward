@@ -527,7 +527,11 @@ fn open_user_files(service: &Service, user: u32, credential: Option<&[u8]>, owne
         // it will use that key.
         (Bound::Secdiscardable(secdiscardable), Some(lock)) => {
             let (binder, hardware) = (Binder::open()?, Binder::hardware()?);
-            let note = credential_note(&Gatekeeper::open(&binder, &hardware)?, TYPED_SLOT + user, &lock.enrolled, &stretched)?;
+            let note = Gatekeeper::open(&binder, &hardware)?.verify(
+                TYPED_SLOT + user,
+                &lock.enrolled,
+                &crate::user::gatekeeper_password(&stretched),
+            )?;
             (crate::user::protector_secret(&stretched, secdiscardable), Some(note))
         }
         (Bound::Secdiscardable(secdiscardable), None) => (crate::user::protector_secret(&stretched, secdiscardable), None),
@@ -572,25 +576,6 @@ struct Note {
     refused: Option<String>,
 }
 
-/// The note the secure world writes for a credential, tried as the phone's
-/// own framework hashes it for the secure world, and, where that is turned
-/// down, as it came out of the stretching. Android has kept both as the
-/// thing it calls the gatekeeper password, and only the phone's own
-/// enrollment says which was used when the credential was set.
-fn note_for(gatekeeper: &Gatekeeper, slot: u32, enrolled: &[u8], hashed: &[u8], plain: &[u8]) -> Result<Token> {
-    match gatekeeper.verify(slot, enrolled, hashed) {
-        Ok(note) => Ok(note),
-        Err(first) => gatekeeper.verify(slot, enrolled, plain).map_err(|second| {
-            second.context(format!("the secure world took the credential neither as it was hashed for it ({first:#}) nor as it was stretched"))
-        }),
-    }
-}
-
-/// The note for what the user typed at their screen lock.
-fn credential_note(gatekeeper: &Gatekeeper, slot: u32, enrolled: &[u8], stretched: &[u8]) -> Result<Token> {
-    note_for(gatekeeper, slot, enrolled, &crate::user::gatekeeper_password(stretched), stretched)
-}
-
 /// Have the secure world check the user's own secret, so the keys the
 /// phone keeps for that user can be used.
 fn secret_note(user: u32, synthetic_password: &[u8]) -> Result<Note> {
@@ -602,7 +587,7 @@ fn secret_note(user: u32, synthetic_password: &[u8]) -> Result<Note> {
     let (binder, hardware) = (Binder::open()?, Binder::hardware()?);
     let password = crate::user::secret_gatekeeper_password(synthetic_password);
     let asked = Gatekeeper::open(&binder, &hardware)
-        .and_then(|gatekeeper| note_for(&gatekeeper, user, &enrolled, &password, synthetic_password))
+        .and_then(|gatekeeper| gatekeeper.verify(user, &enrolled, &password))
         .with_context(|| format!("have the secure world check the secret behind user {user}'s credential"));
     Ok(match asked {
         Ok(token) => Note { token: Some(token), refused: None },

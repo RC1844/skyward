@@ -679,4 +679,43 @@ what was entered did not open the user's files: the secure world does not recogn
 `Flat: the enrollment answered 0, writing NN bytes` 并按写回校验为 `0`——那时 TEE 又开始答话了，
 再画一次才有意义。
 
+### 12.8 根因：`/dev/isee_tee0` 在 recovery 里只给了 root（2026-12-14 深夜）
+
+§12.7 的“速率限制”猜错了。真正的原因是权限：
+
+- 手机自己的 `vendor/etc/init/microtrust_begonia.rc`（`on fs` 段）写着
+  `chown system drmrpc /dev/isee_tee0` 和 `chmod 0666 /dev/isee_tee0`；
+- Skyward 的 recovery 没有跑这段脚本，节点是内核建的 `root:root 0600`；
+- `gatekeeper@1.0-service` 是以 `system` 身份跑的。它打不开这个节点，`libTEECommon` 的
+  `TEEC_InitializeContext` 就失败，于是 `enroll`/`verify` 一律返回 `-1`——这与图案无关。
+
+证据链很短：把节点 `chown system:system` + `chmod 0660` 之后，**同一个服务、同一份二进制**，
+在空闲槽（999998）上立刻变成：
+
+```
+the enrollment answered 0, writing 58 bytes
+checked back as written: 0
+checked back hashed: -1
+```
+
+（最后一行是因为探针自己用原始密码注册、又拿哈希后的值去验，当然不匹配；它正好证明
+`verify` 的 4 字段形状对了——`uid, u64 challenge, handle, password`；`enroll` 是
+`uid` + 3 段 bytes，**没有** challenge，多一个就 `EINVAL`。）
+
+**所以前面那 5 次 `-1` 全部作废**：不是图案错，也不是槽号错，更不是拉伸值约定错，
+是服务根本到不了硬件。
+
+修复：
+
+1. `devices/begonia.toml` 的 `[[owners]]` 补上 `/dev/isee_tee0`（`system:drmrpc 0666`），
+   并照手机自己的 rc 一并补上 `/dev/tz_vfs`（`system:system 0660`）和
+   `/dev/ut_keymaster`（`system:drmrpc 0600`）。
+2. `gatekeeper` 探针改成只演练真正用到的两种形状（见上）；“两种约定都试”的兜底删掉——
+   框架的 gatekeeper 密码只有一种形状（`user-gk-authentication` 再哈希），一次错误只花一次尝试。
+
+在**当前这台已经手动 chown 过的 recovery** 上，不用重刷：`/tmp/skyward gatekeeper --enroll 999999`
+已经能回 0。请在解密页再画一次图案；`/data/misc/vold/user_keys/ce/` 应该从乱码名变成 `0/current`。
+新镜像（含 `[[owners]]` 修复）打包后才经得起重启。
+
+
 

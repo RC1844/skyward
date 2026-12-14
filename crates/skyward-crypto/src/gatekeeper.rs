@@ -139,30 +139,6 @@ fn hardware_note(read: &mut Answer) -> Result<Token> {
     Token::of(note)
 }
 
-#[cfg(target_os = "android")]
-/// The ways the older kind's calls have been laid out: the numbers of them
-/// a version took before the runs of bytes, one of which is the challenge a
-/// check may carry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shape {
-    /// The uid alone before the runs.
-    Flat,
-    /// The uid and a challenge before the runs.
-    Challenge,
-}
-
-impl Shape {
-    pub const ALL: [Shape; 2] = [Shape::Flat, Shape::Challenge];
-
-    /// The uid, and the challenge where this shape has one.
-    fn write_uid(self, call: &mut Message, slot: u32) {
-        call.u32(slot);
-        if self == Shape::Challenge {
-            call.u64(0);
-        }
-    }
-}
-
 /// The code an answer carries and the run of bytes in it: what the older
 /// kind writes as a 24-byte answer, whether to an enrollment or a check.
 fn answer(bytes: &[u8]) -> Result<(i32, Vec<u8>)> {
@@ -222,67 +198,42 @@ impl<'a> Gatekeeper<'a> {
         }
     }
 
-    /// Report, line by line, what the older kind answers to its own
-    /// enrollment and to a check of it with the arguments laid out each way
-    /// the call may be laid out: four numbers of arguments have been seen
-    /// in the versions of what serves them, and the shapes are told apart
-    /// at a slot the phone holds nothing at, so no credential of any user
-    /// is touched and no try of theirs is spent.
-    pub fn rehearse(&self, slot: u32, password: &[u8]) -> Result<String> {
-        let Gatekeeper::Older(device) = self else {
-            bail!("only the older kind's calls are rehearsed here, and this phone serves the newer kind")
-        };
-        let mut report = String::new();
-        for shape in Shape::ALL {
-            let mut call = Message::call(HARDWARE_SERVICE);
-            shape.write_uid(&mut call, slot);
-            call.bytes(&[]);
-            call.bytes(&[]);
-            call.bytes(password);
-            let reply = match device.transact(HARDWARE_ENROLL, &call) {
-                Ok(reply) => reply,
-                Err(e) => {
-                    report.push_str(&format!("{shape:?}: the enrollment was not answered: {e:#}\n"));
-                    continue;
-                }
-            };
-            let _ = std::fs::write(format!("/skyward/run/enroll-{shape:?}.reply"), reply.bytes());
-            let (code, handle) = match answer(reply.bytes()) {                Ok(read) => read,
-                Err(e) => {
-                    report.push_str(&format!("{shape:?}: the enrollment was not answered: {e:#}\n"));
-                    continue;
-                }
-            };
-            report.push_str(&format!("{shape:?}: the enrollment answered {code}, writing {} bytes\n", handle.len()));
-            if code != 0 {
-                continue;
-            }
-            let once = |with: &[u8]| -> Result<i32> {
-                let mut call = Message::call(HARDWARE_SERVICE);
-                shape.write_uid(&mut call, slot);
-                call.bytes(&handle);
-                call.bytes(with);
-                let reply = device.transact(HARDWARE_VERIFY, &call).context("check the password back")?;
-                Ok(answer(reply.bytes())?.0)
-            };
-            let written = match once(password) {
-                Ok(code) => code,
-                Err(e) => {
-                    report.push_str(&format!("{shape:?}: the check was not answered: {e:#}\n"));
-                    continue;
-                }
-            };
-            let hashed = match once(&crate::user::gatekeeper_password(password)) {
-                Ok(code) => code,
-                Err(e) => {
-                    report.push_str(&format!("{shape:?}: the check was not answered: {e:#}\n"));
-                    continue;
-                }
-            };
-            report.push_str(&format!("{shape:?}: checked back as written {written}, hashed {hashed}\n"));
-        }
-        Ok(report)
+/// Report what the older kind answers to an enrollment of a password of
+/// the program's own at `slot`, and to checks of it back as the bytes
+/// were written and hashed the way the framework hashes them. No user's
+/// credential is touched and no slot that holds one is used.
+///
+/// The two calls carry their arguments differently, which the phone's own
+/// service tells by refusing a call with the wrong count: `enroll` takes
+/// the uid and three runs of bytes, `verify` the uid, a challenge and two.
+pub fn rehearse(&self, slot: u32, password: &[u8]) -> Result<String> {
+    let Gatekeeper::Older(device) = self else {
+        bail!("only the older kind's calls are rehearsed here, and this phone serves the newer kind")
+    };
+    let mut report = String::new();
+    let mut enroll = Message::call(HARDWARE_SERVICE);
+    enroll.u32(slot);
+    enroll.bytes(&[]);
+    enroll.bytes(&[]);
+    enroll.bytes(password);
+    let reply = device.transact(HARDWARE_ENROLL, &enroll).context("write a password of the program's own")?;
+    let (code, handle) = answer(reply.bytes()).context("read what the enrollment came to")?;
+    report.push_str(&format!("the enrollment answered {code}, writing {} bytes\n", handle.len()));
+    if code != 0 {
+        return Ok(report);
     }
+    for (what, given) in [("as written", password.to_vec()), ("hashed", crate::user::gatekeeper_password(password))] {
+        let mut check = Message::call(HARDWARE_SERVICE);
+        check.u32(slot);
+        check.u64(0);
+        check.bytes(&handle);
+        check.bytes(&given);
+        let reply = device.transact(HARDWARE_VERIFY, &check).context("check the password back")?;
+        let (code, _) = answer(reply.bytes()).context("read what the check came to")?;
+        report.push_str(&format!("checked back {what}: {code}\n"));
+    }
+    Ok(report)
+}
 
     /// Which version of its interface the newer kind serves, which it
     /// answers only once it has taken the call as one for that interface.
