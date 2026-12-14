@@ -555,3 +555,62 @@ let _ = kmsg(&format!("hidl: directory is {} handle {}", node, directory.handle(
 这一步通了之后，`/tmp/skyward keymint` 应打印 `keymaster … version 4 …`，`/tmp/skyward data` 应打印
 `/data/unencrypted/ref` 与算出的名字一致，随后 `stretching=nopassword` 的 CE 就能在 `/data/user/0`
 列出明文文件名。
+
+### 12.5 这一环通了（2026-12-14，同一台 begonia 上逐步验证）
+
+先说结论：`/tmp/skyward data` 现在能把 DE 钥解出来、装进内核，`/data/unencrypted/ref` 与算出的名字一致：
+
+```
+/data is mounted already
+user 0's own files stay closed
+```
+
+第一行是因为 `/data` 早被恢复服务自己挂上了；第二行是**本机的实情**：号主 0 设了图案锁，
+CE 要等那个图案（见本节末）。
+
+**§12.4 的 `DEAD_REPLY` 是旧二进制造成的**：`/tmp/skyward` 是 12-13 22:06 的，早于 `b7203a6`
+（12-14 06:06）那次「HIDL 走硬件驱动」的改动。换成当前 HEAD 编出的二进制后，句柄一次就拿到，
+keymaster@4.0 直接作答：
+
+```
+keymint BeanpodwareKeymasterDevice version 4 at security level 1 by Beanpod
+```
+
+驱动这一环也确实无需再动：`/dev/hwbinder` 就是 `/dev/binderfs/hwbinder` 的符号链接（`driver::ensure()`
+建的），`hwservicemanager`(385)、`beanpod`(402)、`gatekeeper`(408) 与探针的 fd 都指向同一个 binderfs 节点；
+`/sys/kernel/debug/binder/state` 里 handle 0 指向的 context manager node 属于 385，活着。
+
+此后逐环暴露出来四处，都已改：
+
+| # | 现象 | 根因 | 改法 |
+| --- | --- | --- | --- |
+| 1 | `read the key service's name`：`the reply holds 168 bytes, 3773322508 more were read at 12` | HIDL 的 `getHardwareInfo` 回复里字符串**不是** AIDL 那种“长度 + UTF-16 内联”，而是「16 字节帧对象 + 它指向的字节对象」，两个都是 40 字节的 binder 地址 | `hidl::Answer::string()`：连读两个地址，去掉结尾 NUL 后按 UTF-8 取 |
+| 2 | `/dev/…/userdata holds ext4, which the recovery does not check before writing to it` | 本机 userdata 是 **ext4**（fstab `fileencryption=aes-256-xts:aes-256-cts:v1`），而 `fsck::check()` 只认 f2fs | 加 `e2fsck -p`（preen，与 f2fs 的 `-a` 对位） |
+| 3 | `…/key was written by an Android too old for Skyward to read` | FBE 的 key 目录里有 `stretching` 文件，内容是 `nopassword`；Android 10+ 给每把钥都写这个，只有 9 及更早才写 scrypt 参数 | 文件在但内容为 `nopassword` 时照常读，其余仍按“太旧”拒 |
+| 4 | `the key in /data/unencrypted/key is not the one /data/unencrypted/ref names` | 「v1 还是 v2」原先看**挂载点上的策略**：FBE 分区的顶层自己**没有策略**（`FS_IOC_GET_ENCRYPTION_POLICY_EX` 返回 `ENODATA`），于是判成 v2；而本机内核对 v2 装钥是**成功**的（返回 16 字节 identifier），`unsupported` 回落永远不会触发，名字自然对不上 | 种类改由手机自己写的 `mode` 决定（`…:v1` → 描述符 + 会话 keyring），新增 `fscrypt::Files::of(mode)` |
+
+四处都改完之后，同一轮里：
+
+```
+key 64 bytes
+whole 0180ac5cd279255d        ← 与 /data/unencrypted/ref 的 8 字节一致
+first 24ff9374fcb45566        ← 只取前一半的算法，不是本机的用法
+recorded 0180ac5cd279255d0000000000000000
+name     0180ac5cd279255d0000000000000000
+```
+
+userdata 也被检查过并挂上：
+
+```
+/dev/block/platform/bootdevice/by-name/userdata /data ext4 rw,seclabel,nosuid,nodev,noatime,noauto_da_alloc,inlinecrypt,…
+```
+
+这一步顺带证明**keymaster 的 GCM 解密在真机上是通的**：`app id` 由 16 KB 的 `secdiscardable` 按
+`Android secdiscardable SHA512` 前缀哈希而来，解出来的 64 字节又对上 `ref`；也就是说
+`Begin/Update/Finish`、32 字节的 `KeyParameter`、56 字节的 `HardwareAuthToken` 这些此前从未走到过的
+布局，一次全对。
+
+**还剩的最后一格：号主 0 的 CE。** `/data/system_de/0/spblob/549ba2b9bfdf9eb3.pwd` 的 `kind=1`（图案），
+所以不带凭据时 `data` 只到 DE。给上真图案即可（`/tmp/skyward data --credential <图案>`，或刷入新镜像后
+在解密页上画）；**输错会被安全世界计数**，不要试猜。本机 `/data/user/0` 目前是空的（没装过应用数据），
+能拿来验的是 `/data/misc/vold/user_keys/ce/` 下那两级乱码名变成 `0/current`。

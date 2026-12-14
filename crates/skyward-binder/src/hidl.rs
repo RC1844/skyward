@@ -279,6 +279,22 @@ impl<'a> Answer<'a> {
         Ok(unsafe { std::slice::from_raw_parts(at as *const u8, length as usize) })
     }
 
+    /// Text a call answers with: a frame of its own, which says where the
+    /// bytes are and how many, and then the bytes, which end in the
+    /// terminator the frame leaves out of its count.
+    pub fn string(&mut self) -> Result<String> {
+        let (frame_at, frame_len) = self.address()?;
+        let (at, length) = self.address()?;
+        if frame_at != 0 && frame_len != FRAME_BYTES as u64 {
+            bail!("the answer's text frame is {frame_len} bytes where {FRAME_BYTES} were expected");
+        }
+        if at == 0 || length == 0 {
+            return Ok(String::new());
+        }
+        let raw = unsafe { std::slice::from_raw_parts(at as *const u8, length as usize) };
+        Ok(String::from_utf8_lossy(raw.strip_suffix(&[0]).unwrap_or(raw)).into_owned())
+    }
+
     /// Text the far side wrote as its own value rather than as a frame.
     pub fn text(&mut self) -> Result<String> {
         let units = self.i32()?;

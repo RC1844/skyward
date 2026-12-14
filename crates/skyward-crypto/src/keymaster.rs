@@ -96,8 +96,8 @@ impl<'a> Keymaster<'a> {
         let mut read = Answer::new(reply.bytes());
         read.status().context("ask the key service about itself")?;
         let security_level = read.i32()?;
-        let name = read.text().context("read the key service's name")?;
-        let author = read.text().context("read the key service's author")?;
+        let name = read.string().context("read the key service's name")?;
+        let author = read.string().context("read the key service's author")?;
         Ok(Hardware { version: 4, security_level, name, author })
     }
 

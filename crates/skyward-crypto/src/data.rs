@@ -309,9 +309,9 @@ const USER_KEYS: &str = "/data/misc/vold/user_keys";
 /// in, most of what the data partition holds reads as scrambled names.
 fn open_shared(service: &Service) -> Result<[u8; crate::fscrypt::NAME_BYTES]> {
     let mode = std::fs::read_to_string(FILE_MODE).with_context(|| format!("read {FILE_MODE}"))?;
-    let wrapped = crate::fscrypt::hardware_wrapped(mode.trim());
-    let raw = hardware_key(service, Path::new(SHARED_KEY), wrapped)?;
-    let name = crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped)?;
+    let files = crate::fscrypt::Files::of(mode.trim());
+    let raw = hardware_key(service, Path::new(SHARED_KEY), files.wrapped)?;
+    let name = crate::fscrypt::add_key(Path::new(MOUNT), &raw, files)?;
     let recorded = crate::fscrypt::recorded_name(Path::new(SHARED_NAME))?;
     if name != recorded {
         anyhow::bail!("the key in {SHARED_KEY} is not the one {SHARED_NAME} names");
@@ -336,12 +336,12 @@ fn users() -> Result<Vec<u32>> {
 /// that user signs in, and give the users they belong to.
 fn open_users(service: &Service) -> Result<Vec<u32>> {
     let mode = std::fs::read_to_string(FILE_MODE).with_context(|| format!("read {FILE_MODE}"))?;
-    let wrapped = crate::fscrypt::hardware_wrapped(mode.trim());
+    let files = crate::fscrypt::Files::of(mode.trim());
     let users = users()?;
     for user in &users {
         let dir = Path::new(USER_KEYS).join("de").join(user.to_string());
-        let raw = hardware_key(service, &dir, wrapped)?;
-        crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped)?;
+        let raw = hardware_key(service, &dir, files.wrapped)?;
+        crate::fscrypt::add_key(Path::new(MOUNT), &raw, files)?;
     }
     Ok(users)
 }
@@ -543,15 +543,15 @@ fn open_user_files(service: &Service, user: u32, credential: Option<&[u8]>, owne
     let file_secret = crate::user::file_secret(&synthetic_password);
 
     let mode = std::fs::read_to_string(FILE_MODE).with_context(|| format!("read {FILE_MODE}"))?;
-    let wrapped = crate::fscrypt::hardware_wrapped(mode.trim());
+    let files = crate::fscrypt::Files::of(mode.trim());
     let dir = Path::new(USER_KEYS).join("ce").join(user.to_string()).join("current");
     let stored = StoredKey::load(&dir).with_context(|| format!("read the key in {}", dir.display()))?;
     let raw = stored.unwrap(Unwrap::<Service>::Secret(&file_secret)).with_context(|| format!("unwrap the key in {}", dir.display()))?;
-    let raw = match wrapped {
+    let raw = match files.wrapped {
         true => service.ephemeral_storage_key(&raw).with_context(|| format!("make the key in {} usable now", dir.display()))?,
         false => raw,
     };
-    crate::fscrypt::add_key(Path::new(MOUNT), &raw, wrapped)?;
+    crate::fscrypt::add_key(Path::new(MOUNT), &raw, files)?;
     if user == OWNER {
         show_owner_storage()?;
     }

@@ -8,46 +8,55 @@ use std::path::Path;
 /// How long the name the kernel gives a key is.
 pub const NAME_BYTES: usize = 16;
 
+/// How a phone says its files are encrypted, from what it writes beside the
+/// key directory: `aes-256-xts:aes-256-cts:v1`, the modes for contents and
+/// for names, then the version of the policy and any flags after it. This
+/// decides which way the kernel takes a key, and it has to be read from the
+/// phone rather than asked of the filesystem: a partition encrypted file by
+/// file has no policy on its own top, only on the folders below it, so the
+/// question put to the mounted partition is answered with nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Files {
+    /// The key is one only the storage hardware can unwrap.
+    pub wrapped: bool,
+    /// The policy names its key by the descriptor the key itself gives, as
+    /// the older kind does; the newer kind names it by what the kernel made
+    /// of the key when it was let in.
+    pub by_descriptor: bool,
+}
+
+impl Files {
+    /// What the phone's words say. One that names no version is of Android
+    /// 9 and older, which keeps its keys the older way.
+    pub fn of(mode: &str) -> Files {
+        let mut files = Files { wrapped: hardware_wrapped(mode), by_descriptor: true };
+        for part in mode.split([':', '+']) {
+            if part == "v2" {
+                files.by_descriptor = false;
+            }
+        }
+        files
+    }
+}
+
 /// Let `raw` into the filesystem mounted at `mount`, and give the name the
 /// kernel knows it by. Every file whose directory names that key can be
 /// read from then on. A kernel too old for the filesystem key store (4.19,
 /// FBE v1) takes the key into a session keyring instead, named by a
 /// descriptor worked out from the key itself, as vold does.
 #[cfg(target_os = "android")]
-pub fn add_key(mount: &Path, raw: &[u8], wrapped: bool) -> Result<[u8; NAME_BYTES]> {
-    // Which kind of policy the filesystem is under decides which kind of key
-    // it takes. A kernel that takes the newer kind of key while the policy is
-    // the older kind still leaves the files reading as scrambled names.
-    #[cfg(target_os = "android")]
-    {
-        if policy_is_v1(mount) {
-            return add_key_v1(raw, wrapped);
-        }
+pub fn add_key(mount: &Path, raw: &[u8], files: Files) -> Result<[u8; NAME_BYTES]> {
+    // The older kind of key goes in the older way, whatever the kernel can
+    // do besides: a kernel that takes the newer kind of key while the policy
+    // is the older kind still leaves the files reading as scrambled names.
+    if files.by_descriptor {
+        return add_key_v1(raw, files.wrapped);
     }
-    match add_key_v2(mount, raw, wrapped) {
+    match add_key_v2(mount, raw, files.wrapped) {
         Ok(name) => Ok(name),
-        Err(e) if unsupported(&e) => add_key_v1(raw, wrapped),
+        Err(e) if unsupported(&e) => add_key_v1(raw, files.wrapped),
         Err(e) => Err(e),
     }
-}
-
-/// Whether the folder is under the older kind of policy, which names its key
-/// by an eight-byte descriptor the key itself gives. A kernel too old for the
-/// newer query answers with ENOTTY, and one that will not say at all is taken
-/// as newer, as the newer way is the one that can be told apart.
-#[cfg(target_os = "android")]
-fn policy_is_v1(dir: &Path) -> bool {
-    use std::os::fd::AsRawFd;
-    const GET_POLICY: u32 = 0xc009_6616;
-    const POLICY_BYTES: usize = 24;
-    let Ok(folder) = std::fs::File::open(dir) else { return false };
-    let mut policy = [0u8; 8 + POLICY_BYTES];
-    policy[..8].copy_from_slice(&(POLICY_BYTES as u64).to_ne_bytes());
-    if unsafe { libc::ioctl(folder.as_raw_fd(), GET_POLICY as libc::Ioctl, policy.as_mut_ptr()) } != 0 {
-        return matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ENOTTY));
-    }
-    // The policy gives its version first: nought names the key by descriptor.
-    policy[8] == 0
 }
 
 /// Put the key in the older way, which is the way a filesystem under the
@@ -306,6 +315,19 @@ mod tests {
         assert!(hardware_wrapped("aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0"));
         assert!(!hardware_wrapped("aes-256-xts:aes-256-cts:v2"));
         assert!(!hardware_wrapped("aes-256-xts:aes-256-cts:v2+wrappedkey_v1"));
+    }
+
+    /// The version the phone writes decides which kind of key the kernel is
+    /// given, and a phone that writes none is older than the newer kind.
+    #[test]
+    fn the_kind_of_key_comes_from_what_the_phone_writes() {
+        assert_eq!(Files::of("aes-256-xts:aes-256-cts:v1"), Files { wrapped: false, by_descriptor: true });
+        assert_eq!(Files::of("aes-256-xts:aes-256-cts:v2"), Files { wrapped: false, by_descriptor: false });
+        assert_eq!(Files::of("aes-256-xts:aes-256-cts"), Files { wrapped: false, by_descriptor: true }, "older than any version");
+        assert_eq!(
+            Files::of("aes-256-xts:aes-256-cts:v2+wrappedkey_v0+inlinecrypt_optimized"),
+            Files { wrapped: true, by_descriptor: false }
+        );
     }
 
     #[test]

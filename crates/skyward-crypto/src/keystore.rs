@@ -25,6 +25,11 @@ const FN_KEY_BLOB: &str = "keymaster_key_blob";
 const FN_SECDISCARDABLE: &str = "secdiscardable";
 const FN_STRETCHING: &str = "stretching";
 
+/// What the file that says how a key was stretched holds where nothing was
+/// stretched before it was wrapped: Android 10 and later write it for every
+/// key, and only an older one writes the scrypt it used there.
+const NOT_STRETCHED: &str = "nopassword";
+
 /// SHA-512 of `data` behind a fixed prefix.
 pub fn hash_with_prefix(prefix: &[u8], data: &[u8]) -> Vec<u8> {
     let mut padded = prefix.to_vec();
@@ -70,7 +75,13 @@ impl StoredKey {
             bail!("{} is written in layout {}, Skyward reads layout {VERSION}", dir.display(), version.trim());
         }
         if dir.join(FN_STRETCHING).exists() {
-            bail!("{} was written by an Android too old for Skyward to read", dir.display());
+            let how = fs::read_to_string(dir.join(FN_STRETCHING)).with_context(|| format!("read {}", dir.join(FN_STRETCHING).display()))?;
+            // A key that was stretched before it was wrapped needs the
+            // stretch put back to find the binding, and Android stopped
+            // writing those after 9.
+            if how.trim() != NOT_STRETCHED {
+                bail!("{} was written by an Android too old for Skyward to read", dir.display());
+            }
         }
         let secdiscardable_hash = match dir.join(FN_SECDISCARDABLE).exists() {
             true => hash_with_prefix(SECDISCARDABLE_PREFIX, &read(FN_SECDISCARDABLE)?),
@@ -231,6 +242,19 @@ mod tests {
         fs::remove_file(dir.join(FN_STRETCHING)).unwrap();
         fs::write(dir.join(FN_VERSION), "2").unwrap();
         assert!(refusal(&dir).contains("layout 2"), "{}", refusal(&dir));
+    }
+
+    /// Android 10 and later write the file for every key, and the ones it
+    /// writes say nothing was stretched: those read as the keys without one.
+    #[test]
+    fn a_key_stretched_in_no_way_is_read_as_one_that_was_not() {
+        let dir = tempdir("nopassword");
+        let key = [0x33u8; 32];
+        fs::write(dir.join(FN_VERSION), "1").unwrap();
+        fs::write(dir.join(FN_STRETCHING), "nopassword").unwrap();
+        fs::write(dir.join(FN_ENCRYPTED_KEY), wrap(b"nobody", &[4; NONCE_BYTES], &key)).unwrap();
+        let s = StoredKey::load(&dir).unwrap();
+        assert_eq!(s.unwrap(Unwrap::<NoService>::Secret(b"nobody")).unwrap(), key.to_vec());
     }
 
     #[test]
