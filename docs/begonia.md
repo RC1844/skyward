@@ -204,6 +204,32 @@ skyward-pack recovery --stock <stock> \
   -> zip：`target/skyward-begonia-V12.5.6.0.RGGCNXM.zip`（50,319,558 B）
 ```
 
+### 4.1 第二次完整打包（2026-12-14，含解密修复）
+
+基座、命令与 §4 相同，只换了 `--binary`（当前 HEAD `713bdec`：HIDL 取字符串、ext4 挂载前检查、
+`stretching: nopassword`、策略种类按 `mode` 判定四处修复）。
+
+```
+skyward-pack recovery --stock F:\Work\Rom\backup\recovery-STOCK-MIUI.img \
+  --binary target\aarch64-linux-android\release\skyward \
+  --system-init target\system-init\aarch64-linux-android\release\system-init \
+  --config devices\begonia.toml --font resources\fonts\MiSansVF.ttf \
+  --mono resources\fonts\KirkMono-Regular.ttf \
+  --mono-license resources\fonts\KirkMono-OFL.txt \
+  --out target\begonia\skyward-begonia-713bdec.img
+
+  -> 67,108,864 B（正好一个分区）；v2、page 2048；
+     kernel 14,402,320；gzip ramdisk 36,092,373；dtbo 88,269 @50,499,584；dtb 165,266 @50,589,696
+  -> ramdisk 911 条 = 原厂 898 + 13，一条不少；新增的就是 5 个命令、system-init、device.toml、
+     三份字体相关、mtp.rc、task_profiles.json
+  -> 镜像里的 system/bin/recovery 与 HEAD 编出的二进制逐字节相同（sha256 f05eaa40…，10,644,528 B）；
+     skyward/device.toml 与 devices/begonia.toml 相同；skyward/system-init 与静态构建相同
+  -> kernel / dtbo / dtb 三段与基座逐字节相同（dtbo 只是因为 ramdisk 变大而后移）
+  -> AVBf footer：rollback 0、名字 recovery、image 50,755,584、vbmeta @50,757,632（512 B）；
+     按描述符里的 salt 重算 sha256(salt+image) 与其中的 digest 一致
+  -> 镜像 SHA-256 7a3401a8cb5eec1b527350ec4e71919f4e3bf2cbf7aa544c2ab991944d297d63
+```
+
 ## 5. 真机验证记录
 
 > **2026-12-12 08:00 首次刷机验证（fastboot flash recovery，镜像 `c025b8bd…`）**
