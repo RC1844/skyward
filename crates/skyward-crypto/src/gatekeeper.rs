@@ -120,7 +120,11 @@ fn hardware_note(read: &mut Answer) -> Result<Token> {
     match said {
         RIGHT | RIGHT_BUT_RENEW => {}
         HOLDING_OFF => bail!("the phone is holding off further tries for another {} seconds", (wait + 999) / 1000),
-        _ => bail!("the secure world does not recognise that credential"),
+        // What the secure world said is in the message: a refusal it makes
+        // of a credential it does not hold is a different thing from one it
+        // makes of a credential that did not match, and only its own code
+        // tells the two apart.
+        other => bail!("the secure world does not recognise that credential (it answered {other}, and {length} bytes of note came with it)"),
     }
     if length == 0 {
         bail!("the secure world took the credential but wrote no note for the key service");

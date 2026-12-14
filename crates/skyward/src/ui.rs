@@ -2754,6 +2754,10 @@ impl Pages<'_> {
             }
             Effect::Unlock { user, code } => {
                 ensure!(self.decryptor.is_none(), "the data partition is being opened already");
+                // How much was entered and which kind of lock it is for,
+                // which says whether the page took the whole of it; nothing
+                // of what was entered goes to any log.
+                skyward_sys::kmsg(&format!("user {user}'s own files are asked to open with {} characters entered", code.chars().count()))?;
                 let job = decrypt::Job::Unlock { closed: self.closed.clone(), user, credential: code.into_bytes() };
                 self.decryptor = Some(Decryptor::start(job)?);
             }
