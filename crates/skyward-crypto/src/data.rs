@@ -323,11 +323,30 @@ fn open_shared(service: &Service) -> Result<[u8; crate::fscrypt::NAME_BYTES]> {
     let mode = std::fs::read_to_string(FILE_MODE).with_context(|| format!("read {FILE_MODE}"))?;
     let files = crate::fscrypt::Files::of(mode.trim());
     let raw = hardware_key(service, Path::new(SHARED_KEY), files.wrapped)?;
-    let name = crate::fscrypt::add_key(Path::new(MOUNT), &raw, files)?;
-    let recorded = crate::fscrypt::recorded_name(Path::new(SHARED_NAME))?;
-    if name != recorded {
-        anyhow::bail!("the key in {SHARED_KEY} is not the one {SHARED_NAME} names");
-    }
+    let recorded = std::fs::read(SHARED_NAME).with_context(|| format!("read {SHARED_NAME}"))?;
+    let name = match recorded.len() {
+        // A descriptor the phone recorded: let the key in under that name
+        // through the kernel's store, so every program shares it.
+        8 => {
+            // The recorded name is the one worked out of the key: check the
+            // key against it, so a wrong unwrap is refused rather than let in.
+            let worked = crate::fscrypt::descriptor_v1(&raw, files.wrapped);
+            if worked[..] != recorded[..] {
+                anyhow::bail!("the key in {SHARED_KEY} is not the one {SHARED_NAME} names");
+            }
+            crate::fscrypt::add_key_under(Path::new(MOUNT), &raw, &recorded, files.wrapped)?;
+            let mut named = [0u8; crate::fscrypt::NAME_BYTES];
+            named[..8].copy_from_slice(&recorded);
+            named
+        }
+        _ => {
+            let named = crate::fscrypt::add_key(Path::new(MOUNT), &raw, files)?;
+            if named[..] != recorded[..] {
+                anyhow::bail!("the key in {SHARED_KEY} is not the one {SHARED_NAME} names");
+            }
+            named
+        }
+    };
     Ok(name)
 }
 
@@ -353,7 +372,17 @@ fn open_users(service: &Service) -> Result<Vec<u32>> {
     for user in &users {
         let dir = Path::new(USER_KEYS).join("de").join(user.to_string());
         let raw = hardware_key(service, &dir, files.wrapped)?;
-        crate::fscrypt::add_key(Path::new(MOUNT), &raw, files)?;
+        // A user's device-encrypted key is named by an eight-byte descriptor:
+        // the one recorded beside it where the phone wrote one, else the one
+        // worked out of the key. Let it in under that name through the
+        // kernel's filesystem key store, which every program shares, rather
+        // than a keyring key that only this process could read.
+        let named = match std::fs::read(dir.join("ref")) {
+            Ok(ref_) if ref_.len() == 8 => ref_,
+            _ => crate::fscrypt::descriptor_v1(&raw, files.wrapped).to_vec(),
+        };
+        crate::fscrypt::add_key_under(Path::new(MOUNT), &raw, &named, files.wrapped)
+            .with_context(|| format!("let the key for user {user} into the data partition"))?;
     }
     Ok(users)
 }

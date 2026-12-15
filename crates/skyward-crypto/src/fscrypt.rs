@@ -59,6 +59,33 @@ pub fn add_key(mount: &Path, raw: &[u8], files: Files) -> Result<[u8; NAME_BYTES
     }
 }
 
+/// Let `raw` into the filesystem at `mount` under the name the phone chose
+/// for it, an eight-byte descriptor, using the kernel's filesystem key
+/// store. The key is held by the kernel and every program sees the plaintext,
+/// unlike the keyring way where only the program that let it in can read it.
+#[cfg(target_os = "android")]
+pub fn add_key_under(mount: &Path, raw: &[u8], descriptor: &[u8], wrapped: bool) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    const HEADER_BYTES: usize = 80;
+    /// The key is named by the phone that made it.
+    const BY_DESCRIPTOR: u32 = 1;
+    const HARDWARE_WRAPPED: u32 = 1;
+    const ADD_KEY: u32 = 0xc050_6617;
+    let mut arg = vec![0u8; HEADER_BYTES + raw.len()];
+    arg[0..4].copy_from_slice(&BY_DESCRIPTOR.to_ne_bytes());
+    arg[8..8 + descriptor.len()].copy_from_slice(descriptor);
+    arg[40..44].copy_from_slice(&(raw.len() as u32).to_ne_bytes());
+    if wrapped {
+        arg[76..80].copy_from_slice(&HARDWARE_WRAPPED.to_ne_bytes());
+    }
+    arg[HEADER_BYTES..].copy_from_slice(raw);
+    let dir = std::fs::File::open(mount).with_context(|| format!("open {}", mount.display()))?;
+    if unsafe { libc::ioctl(dir.as_raw_fd(), ADD_KEY as libc::Ioctl, arg.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("let a key into {}", mount.display()));
+    }
+    Ok(())
+}
+
 /// Put the key in the older way, which is the way a filesystem under the
 /// older kind of policy takes it. The phone's table says which kind it is
 /// long before the filesystem is mounted, and the older policy cannot be
