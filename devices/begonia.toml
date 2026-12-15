@@ -138,6 +138,15 @@ user = "system"
 group = "system"
 mode = 0o660
 paths = ["/dev/teei_client", "/dev/teei_config", "/dev/teei_fp", "/dev/tz_vfs"]
+# The TEE keeps its failure counters in RPMB; its daemon opens this node
+# itself at start. Left root's alone, every gatekeeper call answers -1
+# with "sst write failed" in the TEE log, and the service works again
+# only after a restart with the node handed over.
+[[owners]]
+user = "system"
+group = "system"
+mode = 0o660
+paths = ["/dev/rpmb0"]
 # The gatekeeper service runs as system and opens this one itself: the
 # phone's own init gives it to system:drmrpc, 0666. Left as root's alone,
 # the service answers every check with its general failure.

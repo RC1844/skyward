@@ -759,3 +759,39 @@ PIN 1234 → scrypt → gatekeeper verify(槽 100000+uid，密码=user-gk-authen
 
 另加了两个诊断命令：`skyward fspol <dir>`（打印目录的 fscrypt 策略与描述符）、
 `skyward peek [--credential <pin>] <path>`（先开 data/CE，再列或读文件）。它们只读，不写盘。
+
+### 12.10 解锁又失败：TEE 的 RPMB 节点也没拿对（2026-12-15 晚）
+
+在 UI 里输 1234 失败，日志是 `the secure world does not recognise that credential (it answered -1,
+and 0 bytes of note came with it)`——和上次一模一样的 `-1`。这次不是密码问题，TEE 日志直说了：
+
+```
+gatekeep| [inner_gatekeeper.cc:81/teei_gatekeeper_enroll] ... uid 999997.
+SST_S   | [sst_mtk67xx.cc:574/rpmb_write_retry] <err> [rpmb-e]send rpmb write cmd to vfs failed,errno 0xffffffff.
+SST_S   | [sst_mtk67xx.cc:1506/dispatch] <err> send rpmb ioctl soter get cnt failed.
+gatekeep| ...sst_l1_write <err> sst write failed errno 0x80.
+gatekeep| ...RpmbWrite failed / MarkPositionAsUsed failed / AllocPosForNewUid failed.
+```
+
+原因同 §12.8：手机自己的 `microtrust_begonia.rc` 在 `on fs` 里写着
+`chmod 0660 /dev/rpmb0; chown system system /dev/rpmb0`，而 recovery 里节点是 `root:root 0600`。
+**teei_daemon 是以 root 跑的**（所以它的日志到 7.5 s 就能看到"rpmb key matched"），但它在启动时要打开
+`/dev/rpmb0` 给自己的 SST 用；打开失败时它把 RPMB 路径标成坏的，之后 TEE 里所有要写 SST/RPMB 的
+gatekeeper 操作（包括 verify）就一直返回内部错误 → 对外就是 `-1`。
+
+注意**不是** `chown` 立刻就能救：错过的状态在 daemon 启动那一刻就定了。在 shell 里 `chown` 后
+再 enroll 还是 `-1`；**得重起 teei_daemon**（重启 recovery 最干净）。重起后：
+
+- `teei_daemon` 的 fd 多了一个 `/dev/rpmb0`（fd 7），TEE 日志里 `SST_S | rpmb key matched` 之后不再报错；
+- `gatekeeper --enroll` 在空闲槽上：`the enrollment answered 0, writing 58 bytes`；
+- `data --credential 1234` 整个走通：`every user's own files can be read`；
+- TEE 日志里两次 verify 都 `success`：`[inner_gatekeeper.cc:340/teei_gatekeeper_verify] ... success`。
+
+修法：`devices/begonia.toml` 的 `[[owners]]` 再补 `/dev/rpmb0`（`system:system 0660`），
+其余同 §12.8。**所以这台机器的完整节点表是：** `/dev/isee_tee0`（gatekeeper 的 TEE 入口）、
+`/dev/tz_vfs`（TEE 读写文件的 VFS）、`/dev/ut_keymaster`、`/dev/rpmb0`（TEE 的 SST/RPMB），
+外加 `teei_client` / `teei_config` / `teei_fp`。
+
+重启后新镜像 `db9ff61` **没带** `/dev/rpmb0` 这条，所以重启后要先 `chown system:system /dev/rpmb0`
+再**重启一次**（或刷下一个把这条补上的镜像），否则又是 §12.10 的局面。这次实测就是：
+重启 → `chown` → 重启 → 一次成功。
