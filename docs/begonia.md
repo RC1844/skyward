@@ -230,6 +230,21 @@ skyward-pack recovery --stock F:\Work\Rom\backup\recovery-STOCK-MIUI.img \
   -> 镜像 SHA-256 7a3401a8cb5eec1b527350ec4e71919f4e3bf2cbf7aa544c2ab991944d297d63
 ```
 
+### 4.2 第三次完整打包（2026-12-15，含 CE 修复）
+
+`--binary` 用 HEAD `db9ff61`（keystore1 的 USRPKEY 回退、`stretching=none`、`/sdcard` 挂载点），
+其余同 §4。结果：
+
+```
+target\begonia\skyward-begonia-db9ff61.img  67,108,864 B
+kernel 14,402,320；gzip ramdisk 36,099,862；dtbo 88,269；dtb 165,266
+镜像 SHA-256 5ac151ea4e35357a31269c0c59daee588ea753fe8eaf3dce757e4f71db0f1aa1
+```
+
+已刷入这台 begonia 并验证：`/dev/isee_tee0` 为 `system drmrpc 0666`；
+`/tmp/skyward data --credential 1234` 打出 `every user's own files can be read`；
+`/tmp/skyward peek --credential 1234 /data/system_ce/0` 列出明文目录名（`shortcut_service` 等）。
+
 ## 5. 真机验证记录
 
 > **2026-12-12 08:00 首次刷机验证（fastboot flash recovery，镜像 `c025b8bd…`）**
