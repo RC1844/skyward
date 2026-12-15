@@ -171,6 +171,12 @@ fn show_owner_storage() -> Result<()> {
     if mount::is_mount_point(at)? {
         return Ok(());
     }
+    // The name the shared storage is shown under is made where nothing left
+    // it: a card that came and went takes the link with it, and the folder
+    // the recovery's own ramdisk holds is gone with the link.
+    if std::fs::symlink_metadata(at).is_err() {
+        std::fs::create_dir(at).with_context(|| format!("make {SDCARD}"))?;
+    }
     mount::bind(&Path::new(SHARED_STORAGE).join(OWNER.to_string()), at)
 }
 

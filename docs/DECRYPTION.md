@@ -719,3 +719,43 @@ checked back hashed: -1
 
 
 
+
+### 12.9 CE 打通：PIN → 合成密码 → CE 钥 → 明文目录（2026-12-15）
+
+节点权限修好（§12.8）之后，同一条链继续往下走，又暴露了三处，全部在真机上验证并改掉：
+
+1. **合成密码的 Keymaster 钥在 keystore1，不在 keystore2 的 SQLite 里。**
+   `crates/skyward-crypto/src/keystore2.rs` 原来只读 `/data/misc/keystore/persistent.sqlite`，
+   那是 Android 12+ 的 keystore2 数据库。本机（SDK 30）是 keystore1，钥匙落在
+   `/data/misc/keystore/user_0/1000_USRPKEY_synthetic_password_<id>` 这样的文件里
+   （`<uid>_USRPKEY_<alias>`，同目录还有 `USRCERT` 与 `.chr_USRPKEY_` 特征缓存）。
+   文件格式：**40 字节头 + Keymaster blob**；头的第 36..40 字节是 4 字节大端长度，之后就是
+   `01 00 00 00 10…` 开头的 Keymaster blob（与 `/data/unencrypted/key/keymaster_key_blob` 同形）。
+   `key_blob()` 现在在 `persistent.sqlite` 不存在时回退到这个文件。
+2. **CE 钥目录的 `stretching` 写的是 `none`**（DE 钥目录是 `nopassword`）。
+   两者都表示"未拉伸"；现在都接受，只有真正的 scrypt 参数仍按"太旧"拒绝。
+3. **`/sdcard` 挂载点不在**：ramdisk 里原本有个空 `/sdcard`，插拔卡时 `alias::unlink`
+   把链接删掉后它也没了，`show_owner_storage` 的 bind 就 `ENOENT`。
+   现在挂载点不在时先 `create_dir`。
+
+跑通的验收（`/tmp/skyward data --credential 1234`，PIN 锁 `kind=3`）：
+
+```
+/data is mounted already
+the key for the files that belong to no one user is named bf82d7abe52d1b610000000000000000, as /data/unencrypted/ref records
+every user's own files can be read
+```
+
+随后 `/data/system_ce/0` 列出明文名（`shortcut_service`、`snapshots`、`usagestats`、`people`…），
+`/data/media/0` 与 `/sdcard` 同一批明文名。整条链是：
+
+```
+PIN 1234 → scrypt → gatekeeper verify(槽 100000+uid，密码=user-gk-authentication 哈希)
+  → synthetic_password_<id> 的 Keymaster blob（keystore1 文件，1000_USRPKEY_…）
+  → gcm_decrypt（带 HardwareAuthToken）→ open_inner → synthetic password
+  → file_secret → CE encrypted_key 的 gcm_decrypt → CE 原始钥（64 B）
+  → add_key（FBE v1，descriptor 95bea89763be4d21…）→ CE 目录明文
+```
+
+另加了两个诊断命令：`skyward fspol <dir>`（打印目录的 fscrypt 策略与描述符）、
+`skyward peek [--credential <pin>] <path>`（先开 data/CE，再列或读文件）。它们只读，不写盘。

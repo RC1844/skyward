@@ -27,8 +27,11 @@ const FN_STRETCHING: &str = "stretching";
 
 /// What the file that says how a key was stretched holds where nothing was
 /// stretched before it was wrapped: Android 10 and later write it for every
-/// key, and only an older one writes the scrypt it used there.
-const NOT_STRETCHED: &str = "nopassword";
+/// key, and only an older one writes the scrypt it used there. The two
+/// words are the ones Android writes where nothing was stretched: one on
+/// the key for the files readable before a user signs in, the other on the
+/// key for the files that are the user's own.
+const NOT_STRETCHED: [&str; 2] = ["nopassword", "none"];
 
 /// SHA-512 of `data` behind a fixed prefix.
 pub fn hash_with_prefix(prefix: &[u8], data: &[u8]) -> Vec<u8> {
@@ -79,7 +82,7 @@ impl StoredKey {
             // A key that was stretched before it was wrapped needs the
             // stretch put back to find the binding, and Android stopped
             // writing those after 9.
-            if how.trim() != NOT_STRETCHED {
+            if !NOT_STRETCHED.contains(&how.trim()) {
                 bail!("{} was written by an Android too old for Skyward to read", dir.display());
             }
         }

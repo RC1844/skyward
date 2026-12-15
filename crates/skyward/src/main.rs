@@ -194,6 +194,21 @@ enum Cmd {
         #[arg(long)]
         enroll: Option<u32>,
     },
+    /// Print the encryption policy a folder of the data partition is under.
+    #[cfg(target_os = "android")]
+    Fspol {
+        path: PathBuf,
+    },
+    /// Open the data partition first, so the folder's key is in this
+    /// program's keyring, then list or read what `path` is.
+    #[cfg(target_os = "android")]
+    Peek {
+        path: PathBuf,
+        /// The screen lock's credential, where the user's own files are to
+        /// be opened before what `path` is is read.
+        #[arg(long)]
+        credential: Option<String>,
+    },
     /// Say what the phone's weaver says of itself, which reads no slot and
     /// changes nothing.
     #[cfg(target_os = "android")]
@@ -411,6 +426,60 @@ fn main() -> Result<()> {
                     Ok(report) => print!("{report}"),
                     Err(e) => println!("a password of the program's own at slot {slot} was not taken: {e:#}"),
                 }
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "android")]
+        Cmd::Fspol { path } => {
+            use std::os::fd::AsRawFd;
+            let dir = std::fs::File::open(&path).with_context(|| format!("open {}", path.display()))?;
+            // The query the recovery's own fscrypt code makes: the size of
+            // the policy first, then the policy itself, twenty-four bytes.
+            const GET_POLICY: u32 = 0xc009_6616;
+            const POLICY_BYTES: usize = 24;
+            let mut buf = [0u8; 8 + POLICY_BYTES];
+            buf[..8].copy_from_slice(&(POLICY_BYTES as u64).to_ne_bytes());
+            let made = unsafe { libc::ioctl(dir.as_raw_fd(), GET_POLICY as libc::Ioctl, buf.as_mut_ptr()) };
+            if made != 0 {
+                println!("{}: {}", path.display(), std::io::Error::last_os_error());
+                return Ok(());
+            }
+            let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+            println!("{}: version {}, contents {} files {}, flags {} body {}", path.display(), buf[8], buf[9], buf[10], buf[11], hex(&buf[8..32]));
+            Ok(())
+        }
+        #[cfg(target_os = "android")]
+        Cmd::Peek { path, credential } => {
+            // Open the data partition the way the page does, so the folder's
+            // key is in this program's own keyring before anything is read.
+            match crate::decrypt::with_data_keys(skyward_crypto::data::open_without_credential) {
+                Ok(opening) => {
+                    if let (Some(credential), Some(user)) = (&credential, opening.closed.iter().find(|c| !c.made_up).map(|c| c.user)) {
+                        let done = crate::decrypt::with_key_service(|service| skyward_crypto::data::unlock(service, &opening.closed, user, credential.as_bytes()));
+                        match done {
+                            Ok(still) => println!("the user's own files: {} still closed", still.len()),
+                            Err(why) => println!("the user's own files: {why}"),
+                        }
+                    }
+                }
+                Err(why) => println!("the data partition: {why}"),
+            }
+            match std::fs::read(&path) {
+                Ok(raw) if raw.len() <= 768 => {
+                    let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+                    println!("{}: {} bytes\n{hex}", path.display(), raw.len());
+                }
+                Ok(raw) => println!("{}: {} bytes, first {:02x?}", path.display(), raw.len(), &raw[..raw.len().min(48)]),
+                Err(e) if e.kind() == std::io::ErrorKind::IsADirectory || path.is_dir() => match std::fs::read_dir(&path) {
+                    Ok(entries) => {
+                        println!("{}: a folder", path.display());
+                        for entry in entries.flatten() {
+                            println!("  {:?}", entry.file_name());
+                        }
+                    }
+                    Err(e) => println!("{}: {e}", path.display()),
+                },
+                Err(e) => println!("{}: {e}", path.display()),
             }
             Ok(())
         }
