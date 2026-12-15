@@ -795,3 +795,19 @@ gatekeeper 操作（包括 verify）就一直返回内部错误 → 对外就是
 重启后新镜像 `db9ff61` **没带** `/dev/rpmb0` 这条，所以重启后要先 `chown system:system /dev/rpmb0`
 再**重启一次**（或刷下一个把这条补上的镜像），否则又是 §12.10 的局面。这次实测就是：
 重启 → `chown` → 重启 → 一次成功。
+
+**刷入 `b5918c9` 后的验证（2026-12-15 14:50，全新一次启动）：**
+
+```
+/dev/isee_tee0    crw-rw-rw- system drmrpc
+/dev/rpmb0        crw-rw---- system system
+/dev/tz_vfs       crw-rw---- system system
+/dev/ut_keymaster crw------- system drmrpc
+```
+
+`dmesg` 里 TEE 只有 `SST_S | rpmb key matched`，没有一条 `sst write failed` / `soter get cnt failed`；
+`gatekeeper --enroll` 成功；`data --credential 1234` 得 `every user's own files can be read`；
+TEE 日志两次 `teei_gatekeeper_verify … success`。
+
+> 注意 `data` 命令的"不带凭据"那一次仍然会报 `user 0's own files stay closed`——那是对的：它只开 DE，
+> 不会替你输 PIN。解密页/带 `--credential` 的那一次才是 CE。
