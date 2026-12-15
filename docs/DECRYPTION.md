@@ -855,3 +855,27 @@ TEE 两次 `teei_gatekeeper_verify … success`；`peek --credential 1234` 里 `
 ```
 
 与社区版一致。密码后的 CE 仍未改（走 keyring，只在解锁进程可读，UI 同进程已验证明文）。
+
+### 12.13 全自动解密 + CE 也交给内核（2026-12-16）
+
+用户全权授权自动驾驶：不再等屏幕输入，通过 adb 带口令完成 DE+CE，并从全新进程验收。
+
+前一步（§12.12）把 DE 钥交给内核后，CE 钥仍留在进程 keyring，只有解锁进程看得到明文。
+改成 CE 也用 `add_key_under`（descriptor = `descriptor_v1(raw, wrapped)`，本机 wrapped=false），
+于是三把钥都在内核 keyring：
+
+```
+._fscrypt bf82d7abe52d1b61   共享 DE（/data/unencrypted/ref）
+._fscrypt 13a6c06ffb87f6c5   用户 0 DE
+._fscrypt 95bea89763be4d21   用户 0 CE
+```
+
+全自动流程（提交 `99eef82`）：开机自动进解密页 → adb 推 `skyward` →
+`skyward data --credential 1234` → `every user's own files can be read`。
+从**全新 shell 进程**验收：
+
+```
+user_de 明文包名 292；system_ce/0 9 项（accounts_ce.db 头 = SQLite format 3）；media/0 20 项
+```
+
+至此所有 FBE 钥都由内核持有、全系统可见，与社区版一致且 CE 也覆盖。
