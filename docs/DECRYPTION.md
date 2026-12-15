@@ -834,3 +834,24 @@ TEE 日志两次 `teei_gatekeeper_verify … success`。
 ```
 TEE 两次 `teei_gatekeeper_verify … success`；`peek --credential 1234` 里 `/data/system_ce/0`、
 `/data/media/0` 列明文目录。**这是第一次由用户在解密页上输入 PIN 走通全链。**
+
+### 12.12 密码前的解密：钥要交给内核，不是进程 keyring（2026-12-16）
+
+社区版能明文的 `/data/user_de/0`，我们这版一直乱码。差异在 v1 装钥方式：
+
+- 我们把 v1 钥用 `SYS_add_key` 放进进程的 logon keyring——只有加钥的那个进程能看到明文，
+  新的 shell、文件管理器、UI 的其他线程看到的还是乱码；
+- 社区用 `FS_IOC_ADD_ENCRYPTION_KEY`（BY_DESCRIPTOR=1）把钥交给**内核**，全系统共享。
+
+改成后者：`fscrypt::add_key_under(mount, raw, descriptor, wrapped)` 按八字节 descriptor 用 ioctl
+装钥；共享 DE 钥用 `/data/unencrypted/ref` 里的 descriptor，用户 DE 钥用各 `de/<u>/ref` 里的，
+没有 ref 就用 `descriptor_v1(raw, wrapped)`，装前都对 ref 校验一遍再放进去。
+
+刷入 `ee6a66a`，**开机后不输密码**，全新 shell 进程里：
+
+```
+/data/user_de/0: android, android.aosp.overlay, android.ext.services, …（明文）
+/data/system_de/0: accounts_de.db, spblob, …（明文）
+```
+
+与社区版一致。密码后的 CE 仍未改（走 keyring，只在解锁进程可读，UI 同进程已验证明文）。
