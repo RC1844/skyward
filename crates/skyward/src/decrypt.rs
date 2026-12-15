@@ -35,9 +35,17 @@ impl Decryptor {
         let worker = Worker::start("decrypt", move |tell| {
             tell.tell(match job {
                 Job::Open => Ended::Opened(with_data_keys(data::open_without_credential)),
-                Job::Unlock { closed, user, credential } => {
-                    Ended::Unlocked(with_key_service(|service| data::unlock(service, &closed, user, &credential)))
-                }
+                Job::Unlock { closed, user, credential } => Ended::Unlocked((|| {
+                    // The opening ran on its own thread and put the keys for
+                    // the partition into that thread's keyring. This work
+                    // runs on another thread, whose keyring holds none, so
+                    // the files whose names were plain over there still read
+                    // as scrambled here. Let the keys in again here before
+                    // looking for the user's key: the open is idempotent and
+                    // skips the mount, which is already in place.
+                    with_data_keys(data::open_without_credential)?;
+                    with_key_service(|service| data::unlock(service, &closed, user, &credential))
+                })()),
             });
         })?;
         Ok(Decryptor { worker })
