@@ -811,3 +811,26 @@ TEE 日志两次 `teei_gatekeeper_verify … success`。
 
 > 注意 `data` 命令的"不带凭据"那一次仍然会报 `user 0's own files stay closed`——那是对的：它只开 DE，
 > 不会替你输 PIN。解密页/带 `--credential` 的那一次才是 CE。
+
+### 12.11 界面上也通了：开机即进解密页 + 解锁线程补装 DE 钥（2026-12-16）
+
+前面 adb 带口令全程可用，但界面上一直找不到输入框、日志里没有 `characters entered`。两个原因：
+
+1. **加密机型开机停在主页**：`recovery()` 以 `Screen::Home` 起 UI，用户得自己在主页找解密页再点进去
+   才会触发 Open。现在读手机自己的 fstab（`data::keyed()`，开机早期即可用），data 加密就直接以
+   `Screen::Decrypt` 起，并在 `begin()` 里启动 Open，键盘随锁类型直接出现；未加密机型不变。
+2. **Open 与 Unlock 分在两个工作线程**：Open 把 FBE v1 钥加进自己线程的 keyring，Unlock 换了个线程，
+   keyring 为空，于是 `/data/misc/keystore/user_0` 显示成乱码名，`older_key()` 找不到
+   `synthetic_password_<id>`。修法是在 Unlock 里先跑一次幂等的 `open_without_credential` 把钥装进来
+   （已挂载就跳过挂载），与命令行单进程里先 open 后 unlock 完全一样。
+
+全链在手机上验证（提交 `cf0760b` + `f1dff5f`）：
+```
+[    7.92] the data partition is encrypted: open on the decrypt page
+[    8.00] opening the encrypted data partition as the pages come up
+[    8.44] the users whose own files are still closed: [0]
+[ 3652.11] user 0's own files are asked to open with 4 characters entered
+[ 3652.45] the users whose own files are still closed: []
+```
+TEE 两次 `teei_gatekeeper_verify … success`；`peek --credential 1234` 里 `/data/system_ce/0`、
+`/data/media/0` 列明文目录。**这是第一次由用户在解密页上输入 PIN 走通全链。**
