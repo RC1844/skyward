@@ -592,7 +592,13 @@ fn open_user_files(service: &Service, user: u32, credential: Option<&[u8]>, owne
         true => service.ephemeral_storage_key(&raw).with_context(|| format!("make the key in {} usable now", dir.display()))?,
         false => raw,
     };
-    crate::fscrypt::add_key(Path::new(MOUNT), &raw, files)?;
+    // The user's own key goes in through the kernel's filesystem key store,
+    // like the device keys: every program then reads the files under the
+    // name the kernel gives it, not just this unlocking one. The name is the
+    // eight-byte descriptor of the key the credential unwrapped.
+    let descriptor = crate::fscrypt::descriptor_v1(&raw, files.wrapped);
+    crate::fscrypt::add_key_under(Path::new(MOUNT), &raw, &descriptor, files.wrapped)
+        .with_context(|| format!("let the key for user {user}'s own files into the data partition"))?;
     if user == OWNER {
         show_owner_storage()?;
     }
