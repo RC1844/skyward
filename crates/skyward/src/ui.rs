@@ -1345,6 +1345,10 @@ struct Pages<'a> {
     /// and the users whose own files are still closed once it is open.
     decryptor: Option<Decryptor>,
     closed: Vec<Closed>,
+    /// The data partition is encrypted and the pages came up on its decrypt
+    /// page, so opening it is started with the first turn rather than waiting
+    /// for a tap the owner would have no reason to make.
+    decrypt_at_start: bool,
     /// Work on whole partitions under way.
     part_worker: Option<partwork::Worker>,
     /// Copying, moving or deleting under way.
@@ -1421,7 +1425,7 @@ impl<'a> Pages<'a> {
         let control = Control::open()?;
         let haptics = cfg.haptics.as_ref().map(Haptics::open).transpose()?;
         let backlight = Backlight::open()?;
-        let first = match &request.work {
+        let mut first = match &request.work {
             Work::Fastboot => Screen::Fastboot,
             Work::PromptWipeData => Screen::CantStart,
             Work::Unsupported(_) => Screen::Unhandled,
@@ -1437,6 +1441,24 @@ impl<'a> Pages<'a> {
             | Work::SwitchSystem { .. }
             | Work::SystemStopped => start,
         };
+        // A phone whose data partition is encrypted asks for its screen lock
+        // as it comes up, the way the phone's own recovery does: the owner
+        // sees the keypad at once instead of hunting for the decrypt page on
+        // the home screen. Whether the partition is encrypted is told by the
+        // phone's own table, which is there before /data is opened.
+        if matches!(request.work, Work::Menu | Work::Exit) && matches!(first, Screen::Home) {
+            match skyward_crypto::data::keyed() {
+                Ok(true) => {
+                    skyward_sys::kmsg("the data partition is encrypted: open on the decrypt page")?;
+                    first = Screen::Decrypt;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    let _ = skyward_sys::kmsg(&format!("cannot tell whether data is encrypted: {e:#}"));
+                }
+            }
+        }
+        let decrypt_at_start = first == Screen::Decrypt;
         let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
         app.set_screen_corners(cfg.display.corner_radius as f32);
         // The settings kept from the starts before are back before the first
@@ -1580,6 +1602,7 @@ impl<'a> Pages<'a> {
             rescue_erasing: false,
             decryptor: None,
             closed: Vec::new(),
+            decrypt_at_start,
             part_worker: None,
             worker: None,
             relabeler: None,
@@ -1609,6 +1632,14 @@ impl<'a> Pages<'a> {
     /// pages start from.
     fn begin(&mut self) -> Result<()> {
         let cfg = self.cfg;
+        // The decrypt page was chosen because the data partition is
+        // encrypted: start opening it now, so the screen lock's keypad shows
+        // without the owner having to find the page and ask again.
+        if self.decrypt_at_start && self.decryptor.is_none() {
+            skyward_sys::kmsg("opening the encrypted data partition as the pages come up")?;
+            self.app.open_data();
+            self.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
+        }
         match &self.request.work {
             Work::WipeData { reformat } => {
                 self.eraser = Some(factory_reset(&mut self.app, self.request.keep_memtag_mode, true, reformat.clone())?);
