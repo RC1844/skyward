@@ -132,7 +132,10 @@ data_skipped = ["extm", "vendor/thh", "vendor/key_provisioning", "vendor/fpdata"
 modules = ["wmt_drv", "wmt_chrdev_wifi", "bt_drv", "gps_drv", "fmradio_drv", "wlan_drv_gen4m"]
 interface = "wlan0"
 supplicant = "/vendor/bin/hw/wpa_supplicant"
-libraries = ["/vendor/lib64", "/apex/com.android.vndk.v30/lib64"]
+# The supplicant needs the AOSP HIDL library android.hardware.wifi.supplicant@1.0.so,
+# which in this recovery lives under the system partition mounted at /mnt/system
+# (the APEX is not mounted at /apex here). The MediaTek ones are in /vendor/lib64.
+libraries = ["/vendor/lib64", "/mnt/system/system/apex/com.android.vndk.current/lib64", "/apex/com.android.vndk.v30/lib64"]
 # The phone's supplicant registers MediaTek's own HIDL service, which the
 # recovery does not describe; the pages speak to it over its control socket
 # instead, so no service is named here.

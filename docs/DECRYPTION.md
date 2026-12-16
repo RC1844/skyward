@@ -913,3 +913,37 @@ cat /proc/modules → wlan_drv_gen4m 2084864 0 Live, wmt_chrdev_wifi, wmt_drv ..
 被 SELinux 拒（su 上下文）。要把这条 MTK 前置链做进 Skyward：`[wlan]` 增加可选的
 驱动前置命令/服务，让加载顺序与手机自己的 `init_connectivity.rc` 一致，并以正确的
 上下文启动 wlan_assistant。**内核与模块这一层已经彻底打通**，剩下是用户态初始化顺序。
+
+#### 12.14 续：MTK 前置链真机实测进展（2026-12-16 深夜）
+
+按手机 `init_connectivity.rc` 顺序在 recovery 里实测（内核已匹配 gf5482f5）：
+
+**已成功**：
+- `insmod wmt_drv` → `/dev/wmtdetect` 出现；
+- `wmt_loader`（前台）→ `rc=0`、`vendor.connsys.driver.ready=yes`；
+- `wmt_launcher -p /vendor/firmware/ -o 1` → `mtk_wmtd` daemon 起来；
+- dmesg 见 `mtk_wcn_soc_sw_init`（coex 配置全读）、`WMT_UTC_SYNC_CMD OK`、
+  `mtk_wcn_wmt_func_ctrl:OPID(3) type(9) ok`——**WMT 芯片初始化成功**；
+- 6 个驱动模块全部 insmod 成功、Live。
+
+**卡点**：wlan0 仍未出现，根因是 supplicant 启动方式不兼容：
+- 手机自己的 `/vendor/etc/init/android.hardware.wifi.supplicant-service.rc` 用
+  `-O/data/vendor/wifi/wpa/sockets -dd -g@android:wpa_wlan0`（**HIDL 模式**），
+  而 Skyward 的 `wlan.rs::start_supplicant` 用 `-D nl80211 -c <conf>`（标准文件模式），
+  MTK 的 supplicant 不认后者；
+- supplicant 还缺库 `android.hardware.wifi.supplicant@1.0.so`，它在本机位于
+  `/mnt/system/system/apex/com.android.vndk.current/lib64/`（APEX 未挂在 /apex），
+  已把该路径写进 begonia.toml 的 `[wlan].libraries`；
+- `wlan_assistant` 要读 `/data/vendor/nvramwifi`、`/data/vendor/macwifi`（persist 里的
+  NVRAM/MAC），recovery 未放置，可能因此不打开 WiFi func（dmesg 里 `w:0`）。
+
+**剩余工作（明确的）**：
+1. `wlan.rs` 增加一种 HIDL 模式的 supplicant 启动参数（`-O <socket目录> -g@android:wpa_<iface>`），
+   由配置开关选择；
+2. `[wlan]` 增加"驱动前置命令"支持：按顺序跑 `wmt_loader`（oneshot，等 ready=yes）、
+   后台起 `wmt_launcher`/`wlan_assistant`，且放在加载 wlan 驱动之前；
+3. 放置 NVRAM/MAC 文件到 `/data/vendor/`（从 persist 读取，复用 firmware 机制）；
+4. 全程 adb 连接不稳（大文件/长时间命令频繁掉线），验证需分小步做。
+
+内核与驱动层（之前以为不可能的部分）已彻底打通；剩下是 MTK 用户态 supplicant 模式与
+前置链的工程化，属明确但较大的改造。
