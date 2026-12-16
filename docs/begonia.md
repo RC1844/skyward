@@ -20,7 +20,7 @@
 | E | SD 卡（`Place::Card` + utf8 挂载） | 🟡 挂载与中文已验 | 提交 `54132f1`/`b91a9e2`；`/mnt/card` 列出 `.八字`、`文档` |
 | F | MTP（内核 `mtp.gs` 端口） | ✅ 真机验证 | 可读可写：Windows「此电脑」列出卡上目录（含中文名），`SendObject` 写入 1 MB 文件后 SHA-256 与源文件一致；见 §3.F |
 | G | 非 A/B 与 MTK 分区（启动路径、fstab 扫描、BCB、metadata 容错） | 🟡 启动路径已通 | 提交 `b61eeeb`/`82056ad`；挂载页仍会报 not an A/B phone |
-| H | 密钥链与解密（keymaster 4.0 HIDL / fscrypt v1） | ⬜ stretch | 不在本轮验收内 |
+| H | 密钥链与解密（keymaster 4.0 HIDL / fscrypt v1） | ✅ 真机打通 | PIN 1234 全链；三把钥进内核 keyring、全系统明文；见 §12.9–§12.13（`DECRYPTION.md`）与提交 `99eef82` |
 | I | `devices/begonia.toml` | ✅ 完成 | `cargo test -p skyward-config` 29 项通过 |
 | J | 镜像产物与静态校验 | ✅ 完成 | §4，`target/begonia/skyward-begonia.img` |
 | K | 真机验证（P3 清单） | 🟡 进行中（已刷一次镜像） | 见 §5，A-only/挂载/属性/显示/SD 中文已 ✅ |
@@ -130,13 +130,18 @@
   `androidboot.hardware=` 选 `fstab.<hw>` 并读全部 `fstab*`；带单元测试。
 - 待做：`Slot::None` 的完整退化、BCB 的 `misc`/`para` 双探测、`/metadata` 非文件系统容错。
 
-### H. 密钥链与解密（⬜ stretch，不阻塞本轮）
+### H. 密钥链与解密（✅ 真机打通，2026-12-16）
 
 - 顺序：`secure.rs` 键服务按 AIDL→HIDL 发现、boot control 可选、`hwservicemanager`
   先于任何 HIDL 服务、`teei_daemon` 再先于 keymaster/gatekeeper；
-  Keymaster 4.0 HIDL 后端；fscrypt v1（与 vold 一致：双重 SHA512 取前 8 字节、
-  `struct fscrypt_key` 72 字节、session keyring、三前缀）；`keystore2` alias 按 BLOB 绑。
-- 风险：社区 TWRP 树明说「不能解密 /data」，不承诺打通。
+  Keymaster 4.0 HIDL 后端；`keystore1` 的 `1000_USRPKEY_synthetic_password_<id>` 文件回退。
+- 装钥：三把钥（共享 DE / 用户 DE / CE）都经 `FS_IOC_ADD_ENCRYPTION_KEY` 按 descriptor
+  交给内核，全系统共享明文——不再用进程 keyring（那样只有解锁线程看得到）。
+- 前置节点：`isee_tee0` / `rpmb0` / `tz_vfs` / `ut_keymaster` 按手机自己的 rc 交给对应账号，
+  由 `devices/begonia.toml` 的 `[[owners]]` 开机自动设置。
+- 验证：开机自动进解密页，PIN `1234` → Gatekeeper verify success → 合成密码 → CE 钥；
+  全新 shell 进程读到 `user_de` 292 个明文包名、`system_ce/0` 与 `media/0` 明文。
+  详见 `DECRYPTION.md` §12.9–§12.13。
 
 ### I. `devices/begonia.toml`（✅）
 
@@ -308,13 +313,13 @@ kernel 14,402,320；gzip ramdisk 36,099,862；dtbo 88,269；dtb 165,266
 | 4 | A-only 收尾 | ✅ `Slot::None`、BCB、`/metadata` 空白容错、安装与刷写不再要求槽位 |
 | 5 | 备份/恢复/清除/终端 | ✅ boot set 与 EFS 备份逐项哈希核对；恢复写回后分区不变；Magisk 脚本安装成功 |
 | 6 | 文档、CI、按子系统提交 | ✅ 本文与 TROUBLESHOOTING/NEW-DEVICE-PLAN/DEVICE-CONFIG/ARCHITECTURE/CONTRIBUTING 均已补；CI `stock=none` 守卫 |
-| 7 | 解密（stretch） | ⬜ 未做（加密方案见 `DECRYPTION.md`，本机 `pKMblob` 是 keystore2 `km_compat` 标记） |
+| 7 | 解密 | ✅ 已打通：PIN 1234 → DE+CE 全系统明文（2026-12-16，见 `DECRYPTION.md` §12.9–§12.13） |
 
 可继续做的事（都不阻塞使用）：
 
-1. 解密：把 `pKMblob` 那条路走通（stretch，工作量大）；
-2. MTP 拷出大文件时 Windows 侧偶尔慢（1 MiB 实测正常），可再压一次传输日志确认非阻塞行为；
-3. CI 里为 begonia 出一份可下载的 recovery.zip 产物（当前手动打包）。
+1. MTP 拷出大文件时 Windows 侧偶尔慢（1 MiB 实测正常），可再压一次传输日志确认非阻塞行为；
+2. CI 里为 begonia 出一份可下载的 recovery.zip 产物（当前手动打包）；
+3. 带 Weaver（SE 安全元件）的机型：`weaver.rs` 目前只有 `read`，写路径未实现；本机无 Weaver，走 Gatekeeper，不受影响。
 
 ## 8. 经验清单（这台机教会的，通用版本见别处）
 

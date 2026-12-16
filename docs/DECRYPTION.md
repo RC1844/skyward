@@ -436,10 +436,12 @@ TW_USE_FSCRYPT_POLICY := 1     # = FBE v1，与 fstab 的 :v1 一致
 | binderfs | ✅ | `ensure()` 挂 binderfs 并建 `binder`/`hwbinder`/`vndbinder`；实测 `/dev/binder → /dev/binderfs/binder`、`/dev/hwbinder → …` |
 | 起服务目录 | ✅ | 描述照写、不再因「服务目录不在」中止；日志 `the service directory is told of 3 of the phone's own services` |
 | Keymaster HIDL 4.0 的发现 | ✅ | `secure::steps` 现在接受 `android.hardware.keymaster@4.0::IKeymasterDevice/default`（VINTF 实测如此），A-only 不再因缺 boot control 中止 |
-| fscrypt v1 装钥 | ⬜ | 依赖上一步 |
-| nopassword 的 CE | ⬜ | 依赖上一步 |
+| fscrypt v1 装钥 | ✅ | 三把钥（共享 DE / 用户 DE / CE）经 `FS_IOC_ADD_ENCRYPTION_KEY` 进内核 keyring，全系统明文；见 §12.12/§12.13 |
+| nopassword 的 CE | ✅ | `stretching=none`（CE）与 `nopassword`（DE）均按“未拉伸”接受；PIN 1234 走 Gatekeeper → 合成密码 → CE 钥，见 §12.9 |
 
-当前卡点：`the phone has hardware services of the older kind, and no directory for them among the programs its scripts name` —— `hwservicemanager` 不在装好系统的 rc 里（它由 init 内建 rc 起），所以要照 TWRP 的做法给 recovery 自己的 rc/服务条目（`[[service]]` 或 `[delivered]` 式），而不是靠从手机脚本里找。
+> 上表是 12-13 的进度快照；后面 §12.5–§12.13 记录了这两项如何在真机上打通。
+> 早期卡点（`hwservicemanager` 由 init 内建 rc 起、不在装好系统的脚本里）已按提供
+> recovery 自己的服务描述解决，HIDL 服务与两个 crypto HAL 均正常注册。
 （它需要的 `libbinder`/`libcutils` 等要按 `[libraries]`/bundle 的方式给它），此后
 `hwservicemanager`（HIDL）与两个 crypto HAL 才有地方注册。
 ## 12. 社区已实现解密（`Simlalsy/skyward-dandelion`，2026-12-13 核对）
