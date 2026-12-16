@@ -881,3 +881,35 @@ user_de 明文包名 292；system_ce/0 9 项（accounts_ce.db 头 = SQLite forma
 ```
 
 至此所有 FBE 钥都由内核持有、全系统可见，与社区版一致且 CE 也覆盖。
+
+### 12.14 begonia 的 WiFi：内核版本墙已破除，驱动全部加载成功（2026-12-16 晚）
+
+之前以为 begonia 在 recovery 里开不了 WiFi 是因为内核没有 MTK 驱动——错了。认真复查：
+
+- 驱动**在 vendor 分区**：`/vendor/lib/modules/{wmt_drv,wmt_chrdev_wifi,bt_drv,gps_drv,fmradio_drv,wlan_drv_gen4m}.ko`；
+- 系统里 WiFi 正常：`wlan0`/`wlan1`/`p2p0` 在，三个驱动 Live，wificond running；
+- **版本墙**：模块 vermagic = `4.14.186-gf5482f58b813`，而打包一直用的备份 stock
+  recovery 内核 = `4.14.186-g7c18952d3c68`（OTA 后 boot 更新了、recovery 没更新），
+  `MODVERSIONS=y` 直接拒：`wmt_drv: disagrees about version of symbol module_layout` + Exec format error；
+  `CONFIG_MODULE_FORCE_LOAD` 关闭，`-f` 也没用。
+
+破解（不切 recovery 拿到真内核）：`/product/bin/su`（Magisk）在**系统下**给 root，`dd`
+boot 分区并分块 pull；解出其内核正是 `gf5482f58b813`，与模块匹配。给 `skyward-pack recovery`
+加可选 `--kernel`，只用它的内核，ramdisk/分区大小/AVB footer/rollback 仍从 stock 取。
+
+刷入匹配内核的 recovery（`4dc46ce-wifi.img`）后真机验证：
+
+```
+uname -r  → 4.14.186-gf5482f58b813
+insmod wmt_drv.ko / bt_drv / gps_drv / fmradio_drv / wmt_chrdev_wifi / wlan_drv_gen4m
+  → 6 个全部 rc=0（之前全部 Exec format error）
+cat /proc/modules → wlan_drv_gen4m 2084864 0 Live, wmt_chrdev_wifi, wmt_drv ... 全 Live
+```
+
+**剩余缺口**：wlan0 仍未出现。MTK 芯片要先跑用户态 `wmt_loader` → `wmt_launcher -p
+/vendor/firmware/ -o 1` → 置 `vendor.connsys.driver.ready=yes` → `wlan_assistant`，
+驱动才 probe 出 wlan0。实测 `wmt_loader` 能跑（dmesg 见 `chipid(0x6785)`、ready=yes），
+但 Skyward 的 wlan worker 抢先 insmod（顺序错），且 `wlan_assistant` 访问 `/dev/wmtWifi`
+被 SELinux 拒（su 上下文）。要把这条 MTK 前置链做进 Skyward：`[wlan]` 增加可选的
+驱动前置命令/服务，让加载顺序与手机自己的 `init_connectivity.rc` 一致，并以正确的
+上下文启动 wlan_assistant。**内核与模块这一层已经彻底打通**，剩下是用户态初始化顺序。
