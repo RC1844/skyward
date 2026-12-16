@@ -969,3 +969,20 @@ cat /proc/modules → wlan_drv_gen4m 2084864 0 Live, wmt_chrdev_wifi, wmt_drv ..
 **所以**：抽象 socket 这段基础设施已经就位且验证编译/设计正确；真正让 wlan0 出现
 要先做第二段：放置 NVRAM/MAC 文件、让 wlan_assistant 打开 WiFi func、驱动 probe 出
 wlan0，然后 supplicant 才能常驻并由第一段的 Control 控制。
+
+#### 12.14 续三：NVRAM 链打通，wlan_assistant 成功写 NVRAM（2026-12-16 深夜）
+
+第二段进展（真机）：
+- nvdata 分区在 recovery 未挂载：`mount -t ext4 -o ro /dev/block/by-name/nvdata /mnt/vendor/nvdata`；
+- WiFi NVRAM 在 `/mnt/vendor/nvdata/APCFG/APRDEB/WIFI`（2050 B，`01 00 0a 00 …`）；
+- 复制到 `/data/vendor/nvramwifi`、置 `vendor.mtk.nvram.ready=yes` 后启动 `wlan_assistant`，
+  dmesg 第一次出现完整 NVRAM 写入：
+  `WIFI_open major 483` → `WIFI_write WR-BUF:NVRAM length 2060` →
+  `wlanNvramBufHandler length 2048`——**NVRAM 加载成功**（此前 assistant 因找不到文件直接退出）。
+  报 `wlanNvramUpdateOnTestMode invalid` 后 write 仍完成，疑似非致命。
+
+仍未通：wlan0 不出现。func 状态日志 `func(9) already on`，`w:0`（WiFi func 未开）；
+`wmt_launcher -o 1` 未打开 WiFi func。Skyward 的 wlan worker 会周期性重试并抢先
+insmod（日志 `the WLAN did not come up: ... no wlan0`），与手工调试互相干扰。
+下一步需要在驱动层确认打开 WiFi func 的确切 ioctl（`/dev/wmtWifi` 的
+`WMT_WIFI_ON` 一类），并让 Skyward 的 worker 按唯一顺序执行，避免竞争。
