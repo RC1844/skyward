@@ -1037,3 +1037,34 @@ libwpa_client 符号或 strace，本机无 strace）。
 或换用不依赖 HIDL 注册的 wpa_supplicant 二进制。这超出当前代码范围。
 
 到此 MTK WiFi 停在：内核✅ 驱动✅ WMT✅ NVRAM✅ supplicant 常驻❌（vendor 黑盒 exit255）。
+
+#### 12.14 续六：exit=255 根因查明并修复——必须交 ANDROID_SOCKET fd（2026-12-17）
+
+在 `/mnt/system/system/bin/strace`（手机 system 分区自带）抓到 exit=255 的确切原因：
+
+```
+socket(AF_UNIX, SOCK_DGRAM) = 3
+setgid(1010); setuid(1010)
+writev(... "Global control interface '@andro..." ...)
+writev(... "Failed to open Android control socket ...")
+exit_group(-1)  → 255
+```
+
+`-g@android:wpa_wlan0` 走的是 AOSP 的 `android_get_control_socket()`：它读
+`ANDROID_SOCKET_wpa_wlan0` 环境变量拿到 fd，**不会自己 bind 抽象 socket**。手机 init 用
+`socket wpa_wlan0 dgram 660 wifi wifi` 创建并传 fd；recovery 里没人传，于是失败退出。
+
+修复（提交 `f863a80`）：`wlan.rs` 在抽象控制模式下
+1. 创建 `AF_UNIX/SOCK_DGRAM` 并 bind 到 `/dev/socket/wpa_wlan0`；
+2. 以 `ANDROID_SOCKET_wpa_wlan0=<fd>` 传环境变量；
+3. `pre_exec` 里 `fcntl(fd, F_SETFD, 0)` 清 CLOEXEC 让 fd 穿过 exec；
+4. 以 `-O<dir> -dd -g@android:wpa_wlan0` 启动 supplicant。
+
+真机验证：用一个带同样逻辑的独立小工具（`target/wpa-test.c`）测试——supplicant **不再 exit=255，
+常驻运行**（`/dev/socket/wpa_wlan0` 建立、`getsockname` 成功、bind / binder 正常）。无
+`Failed to open Android control socket`、无 `Failed to initialize`。
+
+**剩余（下一段）**：wlan0 仍不出现。驱动已绑定 `/sys/bus/platform/drivers/wlan/18000000.wifi`，
+模块全 Live，WMT ready=yes，NVRAM 已由 wlan_assistant 写入（WR-BUF:NVRAM length 2060），
+supplicant 已常驻，但 driver probe 没有创建 wlan0——WiFi func 未打开（MTK 私有
+func-control/ioctl 序列）。需在 MTK 驱动层确认打开 wifi func 的调用。
