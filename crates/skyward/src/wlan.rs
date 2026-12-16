@@ -717,11 +717,16 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
         // no configuration file and no socket file to wait for: the name is
         // there once the process stays up. The phone's own rc starts it with
         // -O <socket folder> -g@android:wpa_wlan0.
+        // The global-control and override-control values must be one
+        // argument each with their switch: `-g@android:wpa_wlan0`, not
+        // `-g @android:wpa_wlan0`, or wpa_supplicant prints its usage and
+        // leaves. Same for `-O<folder>`.
+        let global = format!("-g@{name}");
+        let override_ctrl = format!("-O{}", sockets.display());
         let mut child = Process::new(&cfg.supplicant)
-            .args(["-O"])
-            .arg(&sockets)
-            .arg("-g")
-            .arg(format!("@{name}"))
+            .arg(&override_ctrl)
+            .arg("-dd")
+            .arg(&global)
             .env("LD_LIBRARY_PATH", path.join(":"))
             .current_dir("/")
             .stdin(Stdio::null())
