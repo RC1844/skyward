@@ -986,3 +986,31 @@ wlan0，然后 supplicant 才能常驻并由第一段的 Control 控制。
 insmod（日志 `the WLAN did not come up: ... no wlan0`），与手工调试互相干扰。
 下一步需要在驱动层确认打开 WiFi func 的确切 ioctl（`/dev/wmtWifi` 的
 `WMT_WIFI_ON` 一类），并让 Skyward 的 worker 按唯一顺序执行，避免竞争。
+
+#### 12.14 续四：wpa_supplicant exit=255 零输出，交接点（2026-12-16 深夜）
+
+第二段已打通到 NVRAM 写入成功（见续三），但 supplicant 无法常驻：
+- 手机 rc 的参数 `-O/data/vendor/wifi/wpa/sockets -dd -g@android:wpa_wlan0`
+  （无 -i/-c）在本机 `exit=255` 且零输出；
+- 加 `-i wlan0 -c<conf> -g@... -O<dir>` 同样 `exit=255` 零输出；
+- 带 `-i -c -Dnl80211` 且 -g 用分离参数时打印 usage（参数须连写，见 ac25073）；
+- 库路径已修（`/mnt/system/system/apex/com.android.vndk.current/lib64`，不再 CANNOT LINK）；
+- 排除：无残留 socket、无锁、wmt/NVRAM 均就绪、`vendor.connsys.driver.ready=yes`、
+  `vendor.mtk.nvram.ready=yes`、6 个驱动 Live。
+
+推测：MTK 版 wpa_supplicant 依赖 init 通过 `ANDROID_SOCKET_wpa_wlan0` 传入的
+socket fd（手机 rc 里 `socket wpa_wlan0 dgram 660 wifi wifi`），或在
+`wpa_supplicant_init` 阶段因 HIDL service 注册/抽象 socket 绑定失败而静默 exit(255)。
+这不是 Skyward 第一段 Control 的问题——那段已编译/设计验证。
+
+**已固化且可用的成果**（都在提交里）：
+1. 内核匹配：`skyward-pack recovery --kernel`（69d7605），recovery 内核 gf5482f5，
+   6 个 MTK 驱动 insmod 全部成功；
+2. 抽象 socket：`Control::open_abstract` + `[wlan].abstract_control`（fa2e858/ac25073）；
+3. NVRAM：begonia.toml 已含 [wlan] 表、库路径、supplicant 参数；
+4. 详细复现步骤与 dmesg 证据都在 §12.14 及续。
+
+**未做/交接**：让 MTK supplicant 常驻并打开 WiFi func（w:0→w:1）→ wlan0 probe。
+需要在设备上用能拿到 init socket fd 的方式起 supplicant（Skyward services 机制已支持
+ANDROID_SOCKET_，见 services.rs），或找到 exit=255 的确切原因（可能需要 vendor 的
+libwpa_client 符号或 strace，本机无 strace）。
