@@ -947,3 +947,25 @@ cat /proc/modules → wlan_drv_gen4m 2084864 0 Live, wmt_chrdev_wifi, wmt_drv ..
 
 内核与驱动层（之前以为不可能的部分）已彻底打通；剩下是 MTK 用户态 supplicant 模式与
 前置链的工程化，属明确但较大的改造。
+
+#### 12.14 续二：第一段完成——抽象 socket 支持，第二段卡点确认（2026-12-16 深夜）
+
+**第一段（已完成，提交 fa2e858 + 本提交）**：
+- `skyward-net::Control` 加 `open_abstract(name)`，用 `SocketAddr::from_abstract_name` +
+  `connect_addr` 连抽象 namespace socket（给控制连接自己起抽象本地名）；
+- `skyward-config::Wlan` 加 `abstract_control: Option<String>`；
+- `wlan.rs`：设置后以 `-O<dir> -dd -g@<name>` 启动 supplicant，`Control` 按名字连；
+  注意 `-g`/`-O` 必须和值连写成一个参数，否则 wpa_supplicant 打印 usage 退出。
+- android 目标 clippy / build 全过。
+
+**真机验证确认第二段卡点**（不是第一段的问题）：
+- 库路径修好后 supplicant 不再 `CANNOT LINK`，但 `exit=255`；
+- 带 `-i wlan0 -c<conf> -g@... -O<dir>` 时 EXIT=0（daemonize），但进程随即消失、
+  抽象 socket 无、`wlan0` 不出现；
+- 根因：`wpa_supplicant` 要有 wlan0 接口才能常驻，而 MTK 芯片的 wlan0 要先打开
+  WiFi func（`w:0` → `w:1`），由 `wlan_assistant` + NVRAM（`/data/vendor/nvramwifi`、
+  `macwifi`，由 `nvram_daemon` 从 NVRAM 分区生成）完成——**这段还没做**。
+
+**所以**：抽象 socket 这段基础设施已经就位且验证编译/设计正确；真正让 wlan0 出现
+要先做第二段：放置 NVRAM/MAC 文件、让 wlan_assistant 打开 WiFi func、驱动 probe 出
+wlan0，然后 supplicant 才能常驻并由第一段的 Control 控制。
