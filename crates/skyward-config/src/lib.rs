@@ -129,6 +129,13 @@ pub struct Wlan {
     pub interface: String,
     /// The phone's own wpa_supplicant.
     pub supplicant: String,
+    /// The global control socket the supplicant listens on in the abstract
+    /// namespace, as Android's wpa_supplicant does with `-g@android:wpa_wlan0`.
+    /// Where this is set the supplicant is started in that mode instead of
+    /// with a control-socket file in its configuration, and the pages
+    /// connect to this abstract name rather than to a socket file.
+    #[serde(default)]
+    pub abstract_control: Option<String>,
     /// Directories for its LD_LIBRARY_PATH, searched in order and before
     /// the libraries of the vendor interface the phone was built against.
     #[serde(default)]

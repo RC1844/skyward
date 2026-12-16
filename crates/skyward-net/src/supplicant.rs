@@ -261,11 +261,29 @@ mod control {
 
     impl Control {
         pub fn open(socket: &Path) -> Result<Control> {
+            Self::connect(|s| s.connect(socket).with_context(|| format!("connect to {}", socket.display())))
+        }
+
+        /// Connect to a supplicant listening on an address in the abstract
+        /// namespace, as Android's wpa_supplicant does with `-g@android:...`.
+        /// Abstract names are not paths: they begin with a nul byte and are
+        /// given to `from_abstract_name` rather than joined as a file.
+        pub fn open_abstract(name: &str) -> Result<Control> {
+            let address = SocketAddr::from_abstract_name(name.as_bytes())
+                .with_context(|| format!("name the abstract socket {name}"))?;
+            Self::connect(|s| s.connect_addr(&address).with_context(|| format!("connect to {name}")))
+        }
+
+        /// Make a control connection named for this process and attach it to
+        /// the supplicant by whichever address the caller names. The local
+        /// name is abstract so the supplicant, which drops root as it starts,
+        /// can still answer a socket root made.
+        fn connect(attach: impl FnOnce(&UnixDatagram) -> Result<()>) -> Result<Control> {
             static OPENED: AtomicU32 = AtomicU32::new(0);
             let name = format!("skyward-wpa-{}-{}", std::process::id(), OPENED.fetch_add(1, Ordering::Relaxed));
             let local = SocketAddr::from_abstract_name(name.as_bytes()).context("name a control connection")?;
             let s = UnixDatagram::bind_addr(&local).context("make a control connection")?;
-            s.connect(socket).with_context(|| format!("connect to {}", socket.display()))?;
+            attach(&s)?;
             s.set_read_timeout(Some(ANSWER_TIMEOUT)).context("time the control connection's answers")?;
             Ok(Control { socket: s })
         }

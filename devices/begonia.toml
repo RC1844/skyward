@@ -132,6 +132,11 @@ data_skipped = ["extm", "vendor/thh", "vendor/key_provisioning", "vendor/fpdata"
 modules = ["wmt_drv", "wmt_chrdev_wifi", "bt_drv", "gps_drv", "fmradio_drv", "wlan_drv_gen4m"]
 interface = "wlan0"
 supplicant = "/vendor/bin/hw/wpa_supplicant"
+# This phone's supplicant is started by Android with
+#   -O/data/vendor/wifi/wpa/sockets -g@android:wpa_wlan0
+# i.e. a global control socket in the abstract namespace, not a socket file
+# named in a configuration. Skyward starts it that way and connects by name.
+abstract_control = "android:wpa_wlan0"
 # The supplicant needs the AOSP HIDL library android.hardware.wifi.supplicant@1.0.so,
 # which in this recovery lives under the system partition mounted at /mnt/system
 # (the APEX is not mounted at /apex here). The MediaTek ones are in /vendor/lib64.

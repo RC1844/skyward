@@ -304,10 +304,16 @@ impl Station {
         bring_up(&self.cfg, &self.modules)?;
         let mut child = start_supplicant(&self.cfg, self.libraries.as_deref())?;
         let socket = Path::new(HOME).join("sockets").join(&self.cfg.interface);
+        // Where the supplicant listens on an abstract name, the socket is
+        // not a file: connect by name instead of by path.
+        let open = || match &self.cfg.abstract_control {
+            Some(name) => Control::open_abstract(name),
+            None => Control::open(&socket),
+        };
         let connected = (|| -> Result<(Control, Control)> {
-            let control = Control::open(&socket)?;
+            let control = open()?;
             ensure!(control.ask("PING")?.trim_end() == "PONG", "wpa_supplicant does not answer PING");
-            let monitor = Control::open(&socket)?;
+            let monitor = open()?;
             monitor.attach()?;
             Ok((control, monitor))
         })();
@@ -700,6 +706,33 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
     fs::set_permissions(home, fs::Permissions::from_mode(0o755)).with_context(|| format!("open {} to the supplicant", home.display()))?;
     std::os::unix::fs::chown(&sockets, Some(WIFI), Some(WIFI)).with_context(|| format!("give {} to the supplicant", sockets.display()))?;
     fs::set_permissions(&sockets, fs::Permissions::from_mode(0o770)).with_context(|| format!("keep {} to the supplicant", sockets.display()))?;
+    let mut path: Vec<String> = cfg.libraries.clone();
+    if let Some(dir) = libraries {
+        path.push(dir.to_string_lossy().into_owned());
+    }
+
+    if let Some(name) = &cfg.abstract_control {
+        // Android's wpa_supplicant, as this phone's, listens on a global
+        // control socket in the abstract namespace named with -g. There is
+        // no configuration file and no socket file to wait for: the name is
+        // there once the process stays up. The phone's own rc starts it with
+        // -O <socket folder> -g@android:wpa_wlan0.
+        let mut child = Process::new(&cfg.supplicant)
+            .args(["-O"])
+            .arg(&sockets)
+            .arg("-g")
+            .arg(format!("@{name}"))
+            .env("LD_LIBRARY_PATH", path.join(":"))
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("start {}", cfg.supplicant))?;
+        settle(&mut child, "the supplicant's abstract control socket")?;
+        return Ok(child);
+    }
+
     let settings = home.join("wpa_supplicant.conf");
     fs::write(&settings, format!("ctrl_interface={}\nupdate_config=0\np2p_disabled=1\npmf=1\nsae_pwe=2\n", sockets.display()))
         .with_context(|| format!("write {}", settings.display()))?;
@@ -708,10 +741,6 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
     // One an earlier run left would answer nothing.
     if socket.exists() {
         fs::remove_file(&socket).with_context(|| format!("take away {}", socket.display()))?;
-    }
-    let mut path: Vec<String> = cfg.libraries.clone();
-    if let Some(dir) = libraries {
-        path.push(dir.to_string_lossy().into_owned());
     }
     let mut child = Process::new(&cfg.supplicant)
         .args(["-i", &cfg.interface, "-D", "nl80211", "-c"])
@@ -735,6 +764,22 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
         thread::sleep(Duration::from_millis(100));
     }
     Ok(child)
+}
+
+/// Wait a little for a supplicant that has no file socket to watch: if it is
+/// going to die at once for a missing library, catch it here, otherwise give
+/// it time to open its control socket before the pages ask PING.
+fn settle(child: &mut Child, what: &str) -> Result<()> {
+    let until = Instant::now() + SOCKET_WAIT;
+    loop {
+        if let Some(status) = child.try_wait().context("look at wpa_supplicant")? {
+            bail!("wpa_supplicant ended as it started ({status}): {what} is not there");
+        }
+        if Instant::now() >= until {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// End the supplicant: asked to, where it can be, and killed after a while.
