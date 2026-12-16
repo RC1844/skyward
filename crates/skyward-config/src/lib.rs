@@ -117,6 +117,14 @@ pub struct Stock {
 pub struct Wlan {
     /// The driver's kernel modules; what they depend on loads first.
     pub modules: Vec<String>,
+    /// Programs run to bring the chip up before its netdev appears, in
+    /// order, the way the phone's own init scripts run them. A step that is
+    /// `oneshot` runs to its end before the next one starts; one that is not
+    /// is left running in the background, as a daemon. MediaTek chips need
+    /// this to download firmware and load NVRAM before the WLAN driver will
+    /// make its interface.
+    #[serde(default)]
+    pub setup: Vec<Setup>,
     /// What is written once they are in, each value to its file, such as
     /// what tells a platform driver it may start the chip.
     #[serde(default)]
@@ -147,6 +155,24 @@ pub struct Wlan {
     /// The page the stock system asks over plain HTTP to tell whether a
     /// network reaches the internet, which answers 204 with nothing.
     pub probe: String,
+}
+
+/// A program run to bring a phone's wireless chip up before its driver makes
+/// the network interface, as init runs it: a path, its arguments, and whether
+/// it runs once to its end or stays running as a daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Setup {
+    pub path: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Run to its end and wait for it before the next step.
+    #[serde(default)]
+    pub oneshot: bool,
+    /// An environment property name whose value, once non-empty, says the
+    /// step has done its work: the step is `oneshot` and the loader waits on
+    /// this rather than only its exit. Give the name as `vendor.x.y`.
+    #[serde(default)]
+    pub ready_property: Option<String>,
 }
 
 /// A value written to a file, such as a switch in sysfs.
@@ -656,6 +682,9 @@ impl DeviceConfig {
         }
         if let Some(wlan) = &cfg.wlan {
             ensure!(wlan.probe.starts_with("http://"), "[wlan] probe: {} is not a plain HTTP address", wlan.probe);
+            for step in &wlan.setup {
+                ensure!(from_the_top(Path::new(&step.path)), "[wlan] setup: {} is not an absolute path", step.path);
+            }
             for file in &wlan.firmware {
                 let name = Path::new(&file.name);
                 let plain = name.components().all(|c| matches!(c, std::path::Component::Normal(_)));

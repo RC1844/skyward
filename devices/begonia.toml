@@ -130,7 +130,32 @@ data_skipped = ["extm", "vendor/thh", "vendor/key_provisioning", "vendor/fpdata"
 # order. They are built for the phone's current kernel, which the recovery
 # image is built on with skyward-pack recovery --kernel.
 modules = ["wmt_drv", "wmt_chrdev_wifi", "bt_drv", "gps_drv", "fmradio_drv", "wlan_drv_gen4m"]
+# MediaTek's chip needs its own programs before the driver will make wlan0,
+# as the phone's init_connectivity.rc runs them: wmt_loader downloads the
+# firmware and sets vendor.connsys.driver.ready=yes; wmt_launcher keeps the
+# chip powered; wlan_assistant loads the WiFi NVRAM from the nvdata partition
+# into /data/vendor/nvramwifi. The final write of "1" to /dev/wmtWifi (below)
+# turns the WiFi function on and the driver then makes wlan0.
+[[wlan.setup]]
+path = "/vendor/bin/wmt_loader"
+oneshot = true
+ready_property = "vendor.connsys.driver.ready"
+
+[[wlan.setup]]
+path = "/vendor/bin/wmt_launcher"
+args = ["-p", "/vendor/firmware/", "-o", "1"]
+oneshot = false
+
+[[wlan.setup]]
+path = "/system/bin/sh"
+args = [
+  "-c",
+  "mkdir -p /mnt/vendor/nvdata; mount -t ext4 -o ro /dev/block/by-name/nvdata /mnt/vendor/nvdata 2>/dev/null; mkdir -p /data/vendor; cp /mnt/vendor/nvdata/APCFG/APRDEB/WIFI /data/vendor/nvramwifi 2>/dev/null; setprop vendor.mtk.nvram.ready yes; /vendor/bin/wlan_assistant >/dev/null 2>&1 &",
+]
+oneshot = true
+
 interface = "wlan0"
+writes = [{ path = "/dev/wmtWifi", value = "1" }]
 supplicant = "/vendor/bin/hw/wpa_supplicant"
 # This phone's supplicant is started by Android with
 #   -O/data/vendor/wifi/wpa/sockets -g@android:wpa_wlan0

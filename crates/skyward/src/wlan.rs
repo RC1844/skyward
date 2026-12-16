@@ -42,6 +42,8 @@ const WIFI: u32 = 1010;
 /// How long the driver may take to make its interface, the chip's firmware
 /// loading meanwhile.
 const INTERFACE_WAIT: Duration = Duration::from_secs(20);
+/// How long a chip-setup program may take before the WLAN is given up on.
+const SETUP_WAIT: Duration = Duration::from_secs(30);
 
 /// How often the interface is looked for, and asked to be taken up.
 const INTERFACE_POLL: Duration = Duration::from_millis(100);
@@ -630,6 +632,53 @@ impl Station {
     }
 }
 
+/// Run the programs that bring the phone's wireless chip up before its
+/// driver makes the network interface, as the phone's own init scripts do:
+/// for MediaTek, the WMT loader downloads the firmware, the launcher keeps
+/// the chip's power on, and wlan_assistant loads the NVRAM. A step marked
+/// `oneshot` runs to its end (or until the property it is ready with is set);
+/// any other is left running in the background.
+fn bring_chip_up(cfg: &Config) -> Result<()> {
+    for step in &cfg.setup {
+        let mut command = Process::new(&step.path);
+        command.args(&step.args).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if step.oneshot {
+            skyward_sys::kmsg(&format!("wlan setup: run {} {}", step.path, step.args.join(" ")))?;
+            let mut child = command.spawn().with_context(|| format!("start {}", step.path))?;
+            let until = Instant::now() + SETUP_WAIT;
+            loop {
+                if let Some(status) = child.try_wait().context("look at chip setup")? {
+                    ensure!(status.success(), "{} ended: {status}", step.path);
+                    break;
+                }
+                if let Some(property) = &step.ready_property
+                    && skyward_sys::prop(property).is_some_and(|v| !v.is_empty())
+                {
+                    break;
+                }
+                if Instant::now() >= until {
+                    let _ = child.kill();
+                    bail!("{} did not finish in {} seconds", step.path, SETUP_WAIT.as_secs());
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            if let Some(property) = &step.ready_property {
+                let until = Instant::now() + SETUP_WAIT;
+                while !skyward_sys::prop(property).is_some_and(|v| !v.is_empty()) {
+                    ensure!(Instant::now() < until, "{property} was not set by {}", step.path);
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        } else {
+            let child = command.spawn().with_context(|| format!("start {}", step.path))?;
+            // Left as it is: the daemon keeps running in the background for
+            // the life of the WLAN.
+            std::mem::forget(child);
+        }
+    }
+    Ok(())
+}
+
 /// Load the driver where its interface is not there yet, and bring the
 /// interface up.
 fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
@@ -641,6 +690,7 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
         for path in skyward_modules::load(modules, &cfg.modules)? {
             skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
         }
+        bring_chip_up(cfg)?;
         for w in &cfg.writes {
             fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
         }
