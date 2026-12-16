@@ -130,6 +130,23 @@ data_skipped = ["extm", "vendor/thh", "vendor/key_provisioning", "vendor/fpdata"
 # order. They are built for the phone's current kernel, which the recovery
 # image is built on with skyward-pack recovery --kernel.
 modules = ["wmt_drv", "wmt_chrdev_wifi", "bt_drv", "gps_drv", "fmradio_drv", "wlan_drv_gen4m"]
+interface = "wlan0"
+writes = [{ path = "/dev/wmtWifi", value = "1" }]
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+# This phone's supplicant is started by Android with
+#   -O/data/vendor/wifi/wpa/sockets -g@android:wpa_wlan0
+# i.e. a global control socket in the abstract namespace, not a socket file
+# named in a configuration. Skyward starts it that way and connects by name.
+abstract_control = "android:wpa_wlan0"
+# The supplicant needs the AOSP HIDL library android.hardware.wifi.supplicant@1.0.so,
+# which in this recovery lives under the system partition mounted at /mnt/system
+# (the APEX is not mounted at /apex here). The MediaTek ones are in /vendor/lib64.
+libraries = ["/vendor/lib64", "/mnt/system/system/apex/com.android.vndk.current/lib64", "/apex/com.android.vndk.v30/lib64"]
+# The phone's supplicant registers MediaTek's own HIDL service, which the
+# recovery does not describe; the pages speak to it over its control socket
+# instead, so no service is named here.
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
 # MediaTek's chip needs its own programs before the driver will make wlan0,
 # as the phone's init_connectivity.rc runs them: wmt_loader downloads the
 # firmware and sets vendor.connsys.driver.ready=yes; wmt_launcher keeps the
@@ -153,24 +170,6 @@ args = [
   "mkdir -p /mnt/vendor/nvdata; mount -t ext4 -o ro /dev/block/by-name/nvdata /mnt/vendor/nvdata 2>/dev/null; mkdir -p /data/vendor; cp /mnt/vendor/nvdata/APCFG/APRDEB/WIFI /data/vendor/nvramwifi 2>/dev/null; setprop vendor.mtk.nvram.ready yes; /vendor/bin/wlan_assistant >/dev/null 2>&1 &",
 ]
 oneshot = true
-
-interface = "wlan0"
-writes = [{ path = "/dev/wmtWifi", value = "1" }]
-supplicant = "/vendor/bin/hw/wpa_supplicant"
-# This phone's supplicant is started by Android with
-#   -O/data/vendor/wifi/wpa/sockets -g@android:wpa_wlan0
-# i.e. a global control socket in the abstract namespace, not a socket file
-# named in a configuration. Skyward starts it that way and connects by name.
-abstract_control = "android:wpa_wlan0"
-# The supplicant needs the AOSP HIDL library android.hardware.wifi.supplicant@1.0.so,
-# which in this recovery lives under the system partition mounted at /mnt/system
-# (the APEX is not mounted at /apex here). The MediaTek ones are in /vendor/lib64.
-libraries = ["/vendor/lib64", "/mnt/system/system/apex/com.android.vndk.current/lib64", "/apex/com.android.vndk.v30/lib64"]
-# The phone's supplicant registers MediaTek's own HIDL service, which the
-# recovery does not describe; the pages speak to it over its control socket
-# instead, so no service is named here.
-service = "android.hardware.wifi.supplicant.ISupplicant/default"
-probe = "http://connect.rom.miui.com/generate_204"
 
 [settings]
 # The metadata partition holds no filesystem on this phone, and its own
