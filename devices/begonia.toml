@@ -100,9 +100,10 @@ data_skipped = ["extm", "vendor/thh", "vendor/key_provisioning", "vendor/fpdata"
 # partitions it mounts; naming them here again would have it start them
 # twice.
 #
-# There is no [wlan] table: the phone's WLAN is driven by MediaTek's own
-# stack (conninfra), which the recovery's kernel does not carry, and no
-# cnss2 node exists for the Qualcomm path to bring up.
+# The WLAN is MediaTek's own stack: its driver lives in vendor modules and
+# its wpa_supplicant in /vendor/bin/hw. The modules are built for the phone's
+# current kernel (gf5482f58...), so the recovery image is built on that same
+# kernel; see [wlan] below and the --kernel option of skyward-pack recovery.
 #
 # There is no [touch] table: the panel reports positions directly, and
 # nothing turns raw frames into touches on this phone.
@@ -121,6 +122,23 @@ data_skipped = ["extm", "vendor/thh", "vendor/key_provisioning", "vendor/fpdata"
 # and a signed AVB footer of its own.
 #
 #   SHA-256 822b64fa7dd66f56f0e814fce499e52b61f9e7af69563620ffb81b35ed058bc4
+
+[wlan]
+# MediaTek's driver: wmt_drv is the bus, the rest hang off it (the phone's
+# own /proc/modules shows wlan_drv_gen4m using wmt_chrdev_wifi, bt_drv and
+# gps_drv, which in turn use wmt_drv). The loader takes them in dependency
+# order. They are built for the phone's current kernel, which the recovery
+# image is built on with skyward-pack recovery --kernel.
+modules = ["wmt_drv", "wmt_chrdev_wifi", "bt_drv", "gps_drv", "fmradio_drv", "wlan_drv_gen4m"]
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+libraries = ["/vendor/lib64", "/apex/com.android.vndk.v30/lib64"]
+# The phone's supplicant registers MediaTek's own HIDL service, which the
+# recovery does not describe; the pages speak to it over its control socket
+# instead, so no service is named here.
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
+
 [settings]
 # The metadata partition holds no filesystem on this phone, and its own
 # builds keep nothing there: what the pages remember between starts is kept
