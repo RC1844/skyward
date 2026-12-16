@@ -319,7 +319,7 @@ kernel 14,402,320；gzip ramdisk 36,099,862；dtbo 88,269；dtb 165,266
 
 1. MTP 拷出大文件时 Windows 侧偶尔慢（1 MiB 实测正常），可再压一次传输日志确认非阻塞行为；
 2. CI 里为 begonia 出一份可下载的 recovery.zip 产物（当前手动打包）；
-3. 带 Weaver（SE 安全元件）的机型：`weaver.rs` 目前只有 `read`，写路径未实现；本机无 Weaver，走 Gatekeeper，不受影响。
+3. 带 Weaver（SE 安全元件）的机型：`weaver.rs` 的 `read`/`write` 均已实现（write 经 AIDL `IWeaver.write`，方法号 3、void 返回，有单测覆盖）；本机无 Weaver，走 Gatekeeper，不受影响。
 
 ## 8. 经验清单（这台机教会的，通用版本见别处）
 

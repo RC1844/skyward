@@ -153,7 +153,7 @@ Redmi Note 8 Pro（`begonia`，MT6785，Android 11，header v2、gzip ramdisk、
 | 16 KB 页 | 模块目录带 `_16k`；显示/加密对齐注意 |
 | KeyMint AIDL | 现有实现可用 |
 | Keymaster HIDL | `keymaster.rs` 已实现（open/hardware/ephemeral_storage_key/authorizations/gcm_decrypt），begonia 真机通过 |
-| 有 Weaver | 凭据走 SE 路径；`weaver.rs` 已有 `read`，`write` 尚未实现 |
+| 有 Weaver | 凭据走 SE 路径；`weaver.rs` 已有 `read` 与 `write`（AIDL `IWeaver.write` = 方法 3，void 返回只读 status），带单元测试 |
 | 无 Weaver | 凭据走 Gatekeeper 路径，`gatekeeper.rs` 已实现并真机通过 |
 | fscrypt v1（老内核） | 已实现：优先 `FS_IOC_ADD_ENCRYPTION_KEY` 按 descriptor 交给内核（全系统明文），仅极老内核回退 keyring；begonia 真机通过，详见 `DECRYPTION.md` §12.12–§12.13 |
 | 无加密 / 只 FBE | 不能假定「必有元数据加密」 |
