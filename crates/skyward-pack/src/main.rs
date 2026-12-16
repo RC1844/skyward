@@ -49,6 +49,13 @@ enum Cmd {
         /// phone or a full update package holds it, ending in its AVB footer.
         #[arg(long)]
         stock: PathBuf,
+        /// A boot image whose kernel is to be used instead of the stock
+        /// recovery's. A phone whose kernel was updated but whose recovery
+        /// image was not may keep loadable modules built for the newer
+        /// kernel; using that kernel here lets those modules load. The
+        /// ramdisk, partition size and footer still come from `stock`.
+        #[arg(long)]
+        kernel: Option<PathBuf>,
         /// Skyward built for the device (aarch64-linux-android).
         #[arg(long)]
         binary: PathBuf,
@@ -127,9 +134,15 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
+        Cmd::Recovery { stock, kernel, binary, system_init, config, font, mono, mono_license, out } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
+            if let Some(kernel) = &kernel {
+                img.kernel = BootImage::read(kernel)
+                    .with_context(|| format!("read the kernel in {}", kernel.display()))?
+                    .kernel;
+                println!("using the kernel of {} ({} bytes)", kernel.display(), img.kernel.len());
+            }
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
