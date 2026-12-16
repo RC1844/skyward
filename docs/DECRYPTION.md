@@ -1014,3 +1014,26 @@ socket fd（手机 rc 里 `socket wpa_wlan0 dgram 660 wifi wifi`），或在
 需要在设备上用能拿到 init socket fd 的方式起 supplicant（Skyward services 机制已支持
 ANDROID_SOCKET_，见 services.rs），或找到 exit=255 的确切原因（可能需要 vendor 的
 libwpa_client 符号或 strace，本机无 strace）。
+
+#### 12.14 续五：exit=255 排除 socket 传递，是 supplicant 自身静默失败（2026-12-16 深夜）
+
+按 ANDROID_SOCKET 方向排查，得到决定性排除证据：
+- supplicant 的 interpreter `/system/bin/linker64` 存在，库在
+  `/mnt/system/system/apex/com.android.vndk.current/lib64/android.hardware.wifi.supplicant@1.0.so`；
+- 用 `/system/bin/linker64` 显式加载 + 正确 LD_LIBRARY_PATH，CANNOT LINK 消失；
+- 但前台纯全局模式 `-O<dir> -dd -g@android:wpa_wlan0` 仍 `exit=255`，**零输出、无日志**；
+- 去掉 -O、把 -g 换文件路径、加 -i lo 等组合，用 `timeout|head` 时都 EXIT=0——
+  说明链接没问题，是 wpa_supplicant 运行时静默 exit(255)；
+- LD_DEBUG=libs 也无输出——进程在写日志前就退出。
+
+结论：exit=255 不是缺 ANDROID_SOCKET fd 或库，而是这个 MTK supplicant 在 recovery
+环境里 `wpa_supplicant_init` 阶段静默失败（最可能是它要注册 HIDL service
+`android.hardware.wifi.supplicant@1.0::ISupplicant`，而 recovery 的 hwservicemanager
+没有它、或 SELinux/权限问题）。本机无 strace，无法进一步定位 errno。
+
+**services/ANDROID_SOCKET 方案评价**：Skyward 的 services.rs 已支持带 socket fd 启动
+程序，但既然纯 `-g` 模式也在建 socket 前就 exit=255，补 socket fd 不会解决这个失败。
+对症方案应转为：让 recovery 的 hwservicemanager 提供 supplicant 需要的 HIDL 接口，
+或换用不依赖 HIDL 注册的 wpa_supplicant 二进制。这超出当前代码范围。
+
+到此 MTK WiFi 停在：内核✅ 驱动✅ WMT✅ NVRAM✅ supplicant 常驻❌（vendor 黑盒 exit255）。
