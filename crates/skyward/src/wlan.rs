@@ -14,8 +14,9 @@ use skyward_net::wlan::{self, Joined, Link, Next, Power, Stage, Traffic, Wlan};
 use skyward_sys::worker::{self, Teller};
 use std::fs;
 use std::net::Ipv4Addr;
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -723,17 +724,39 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
         // leaves. Same for `-O<folder>`.
         let global = format!("-g@{name}");
         let override_ctrl = format!("-O{}", sockets.display());
-        let mut child = Process::new(&cfg.supplicant)
+        // Android's wpa_supplicant does not bind the abstract socket named
+        // with -g itself: it calls android_get_control_socket(), which reads
+        // ANDROID_SOCKET_<name> and uses that fd. Init makes the socket and
+        // hands it over; without it the supplicant logs "Failed to open
+        // Android control socket" and exits 255. Make the socket here and
+        // hand it over the same way, keeping it open across the exec.
+        let control_socket = android_control_socket(name)?;
+        let variable = format!("ANDROID_SOCKET_{}", name.replace(['-', '.'], "_"));
+        let fd = control_socket.as_raw_fd();
+        let fd_value = fd.to_string();
+        let libraries = path.join(":");
+        let mut command = Process::new(&cfg.supplicant);
+        command
             .arg(&override_ctrl)
             .arg("-dd")
             .arg(&global)
-            .env("LD_LIBRARY_PATH", path.join(":"))
+            .env("LD_LIBRARY_PATH", &libraries)
+            .env(&variable, &fd_value)
             .current_dir("/")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .with_context(|| format!("start {}", cfg.supplicant))?;
+            .stderr(Stdio::null());
+        unsafe {
+            command.pre_exec(move || {
+                // The fd must survive the exec into the supplicant.
+                if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().with_context(|| format!("start {}", cfg.supplicant))?;
+        drop(control_socket);
         settle(&mut child, "the supplicant's abstract control socket")?;
         return Ok(child);
     }
@@ -769,6 +792,35 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
         thread::sleep(Duration::from_millis(100));
     }
     Ok(child)
+}
+
+/// Make the control socket Android's wpa_supplicant expects to be handed.
+/// `name` is the part after `@android:` in its -g argument; init binds a
+/// datagram socket under /dev/socket of that name and passes the fd. The
+/// supplicant's android_get_control_socket() takes the fd from the
+/// environment and uses it as its global control socket.
+fn android_control_socket(name: &str) -> Result<OwnedFd> {
+    let path = format!("/dev/socket/{}", name.replace(':', "_"));
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error()).context("make the supplicant's control socket");
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    let _ = fs::remove_file(&path);
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let bytes = path.as_bytes();
+    ensure!(bytes.len() < address.sun_path.len(), "{} is too long a socket name", path);
+    for (to, from) in address.sun_path.iter_mut().zip(bytes) {
+        *to = *from as libc::c_char;
+    }
+    let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    if unsafe { libc::bind(fd, (&address as *const libc::sockaddr_un).cast(), size) } != 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("bind {}", path));
+    }
+    std::os::unix::fs::chown(&path, Some(WIFI), Some(WIFI)).ok();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).ok();
+    Ok(owned)
 }
 
 /// Wait a little for a supplicant that has no file socket to watch: if it is
