@@ -132,12 +132,29 @@ Check "no recovery failure in the log" ([int]($failedLog.Trim() | Select-Object 
 
 # --- 8. Wi-Fi brings up and scans -------------------------------------------
 if (-not $SkipWlan) {
-    $wlan = Dev-Sh "cd /tmp && timeout $($WlanSeconds + 25) ./skyward.test wlan --seconds $WlanSeconds --scan 2>&1 | tail -20"
-    $powerLine = ($wlan -split '\n' | Where-Object { $_ -match 'power:' } | Select-Object -Last 1)
-    Check "Wi-Fi comes up (power: On)" ($wlan -match "power: On") ($powerLine ?? "").Trim()
-    $nets = ([regex]::Match($wlan, 'networks: (\d+)')).Groups[1].Value
-    Check "Wi-Fi scan finds networks" ($nets -ne "" -and [int]$nets -gt 0) ("networks=" + $nets)
+    # When the Wi-Fi page already has the WLAN on, its own supplicant owns
+    # the control socket; a separate `skyward wlan` run would try to start a
+    # second supplicant and its INTERFACE_ADD answers FAIL. In that case
+    # check what the UI's own run left behind.
+    $wpa = Dev-Sh "ps -A -o NAME | grep -c '^wpa_supplicant$'"
+    $wpaUp = ([int](($wpa.Trim() -split '\s+')[0]) -gt 0)
+    if ($wpaUp) {
+        $iface = Dev-Sh "test -d /sys/class/net/wlan0 && echo yes || echo no"
+        Check "Wi-Fi is on already (wlan0 exists, supplicant running)" ($iface -match "yes") ("wlan0=" + $iface.Trim() + "; wpa_supplicant running")
+        $sock = Dev-Sh "test -S /dev/socket/wpa_wlan0 && echo yes || echo no"
+        Check "Wi-Fi control socket is in place" ($sock -match "yes") $sock.Trim()
+    } else {
+        $wlan = Dev-Sh "cd /tmp && timeout $($WlanSeconds + 25) ./skyward.test wlan --seconds $WlanSeconds --scan 2>&1 | tail -20"
+        $powerLine = ($wlan -split '\n' | Where-Object { $_ -match 'power:' } | Select-Object -Last 1)
+        Check "Wi-Fi comes up (power: On)" ($wlan -match "power: On") ($powerLine ?? "").Trim()
+        $nets = ([regex]::Match($wlan, 'networks: (\d+)')).Groups[1].Value
+        Check "Wi-Fi scan finds networks" ($nets -ne "" -and [int]$nets -gt 0) ("networks=" + $nets)
+    }
 }
+
+# --- 9. The touch panel is there (its firmware loads a few seconds in) -------
+$touch = Dev-Sh "grep -c 'NVTCapacitiveTouchScreen' /proc/bus/input/devices"
+Check "the touch panel is registered as an input device" ([int]($touch.Trim() | Select-Object -First 1) -ge 1) ("devices=" + ($touch.Trim() -replace '\s+',' '))
 
 Write-Host ""
 Write-Host ("{0} passed, {1} failed" -f $script:pass, $script:fail) -ForegroundColor ($(if ($script:fail -eq 0) { "Green" } else { "Red" }))
