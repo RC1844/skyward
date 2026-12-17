@@ -24,7 +24,7 @@ fn device() -> Device {
 }
 
 fn storage(top: &Path) -> Storage {
-    Storage { top: top.to_path_buf(), description: "内部共享存储空间".into() }
+    Storage { top: top.to_path_buf(), description: "内部共享存储空间".into(), card: false }
 }
 
 fn cmd(code: u16, params: &[u32]) -> Command {
@@ -34,7 +34,7 @@ fn cmd(code: u16, params: &[u32]) -> Command {
 /// A responder offering `top`, with a session open.
 fn open(top: &Path) -> Responder {
     let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
-    assert!(r.offer(Some(storage(top))).unwrap().is_empty(), "no session to tell");
+    assert!(r.offer(vec![storage(top)]).unwrap().is_empty(), "no session to tell");
     assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[1]), None).code, response::OK);
     r
 }
@@ -148,7 +148,7 @@ fn the_device_says_what_it_is_and_does_without_a_session() {
 fn a_session_opens_once_and_the_storage_needs_one() {
     let at = scratch("session");
     let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
-    r.offer(Some(storage(&at))).unwrap();
+    r.offer(vec![storage(&at)]).unwrap();
     assert_eq!(r.answer(&cmd(op::GET_STORAGE_IDS, &[]), None).code, response::SESSION_NOT_OPEN);
     assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[]), None).code, response::INVALID_PARAMETER);
     assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[7]), None).code, response::OK);
@@ -171,6 +171,48 @@ fn a_session_opens_once_and_the_storage_needs_one() {
 }
 
 #[test]
+fn a_card_beside_the_internal_storage_has_its_own_id_and_handles() {
+    let internal = scratch("both-internal");
+    let card = scratch("both-card");
+    fs::write(internal.join("a.txt"), b"a").unwrap();
+    fs::write(card.join("b.txt"), b"b").unwrap();
+    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
+    let mut card_storage = storage(&card);
+    card_storage.card = true;
+    card_storage.description = "存储卡".into();
+    r.offer(vec![storage(&internal), card_storage]).unwrap();
+    assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[1]), None).code, response::OK);
+    let ids = dataset(r.answer(&cmd(op::GET_STORAGE_IDS, &[]), None));
+    let mut rd = Reader::new(&ids);
+    let n = rd.u32().unwrap();
+    assert_eq!(n, 2);
+    assert_eq!((rd.u32(), rd.u32()), (Some(STORAGE_ID), Some(CARD_STORAGE_ID)));
+    // Each storage lists its own file, under handles of its own.
+    let by_id = |r: &mut Responder, id: u32| {
+        let bytes = dataset(r.answer(&cmd(op::GET_OBJECT_HANDLES, &[id, 0, 0]), None));
+        let mut rd = Reader::new(&bytes);
+        let n = rd.u32().unwrap();
+        (0..n).map(|_| rd.u32().unwrap()).collect::<Vec<_>>()
+    };
+    let internal_handles = by_id(&mut r, STORAGE_ID);
+    let card_handles = by_id(&mut r, CARD_STORAGE_ID);
+    assert_eq!(internal_handles.len(), 1);
+    assert_eq!(card_handles.len(), 1);
+    assert!(internal_handles[0] < CARD_HANDLE_BASE && card_handles[0] >= CARD_HANDLE_BASE, "the handles do not collide");
+    // The handles name their storages in the properties of the objects.
+    for (h, id) in [(internal_handles[0], STORAGE_ID), (card_handles[0], CARD_STORAGE_ID)] {
+        let bytes = dataset(r.answer(&cmd(op::GET_OBJECT_INFO, &[h]), None));
+        let mut rd = Reader::new(&bytes);
+        assert_eq!(rd.u32(), Some(id));
+    }
+    // A wildcard listing asks every storage; naming one asks only it.
+    let all = handles(&mut r, 0xFFFF_FFFF, 0);
+    assert_eq!(all.len(), 2);
+    fs::remove_dir_all(&internal).unwrap();
+    fs::remove_dir_all(&card).unwrap();
+}
+
+#[test]
 fn entries_keep_their_handles_from_one_session_and_connection_to_the_next() {
     let at = scratch("sessions");
     fs::write(at.join("a.txt"), b"a").unwrap();
@@ -180,8 +222,8 @@ fn entries_keep_their_handles_from_one_session_and_connection_to_the_next() {
     r.disconnected();
     assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[2]), None).code, response::OK);
     assert_eq!(info(&mut r, a).name, "a.txt", "the handle the last session had still names the file");
-    r.offer(None).unwrap();
-    r.offer(Some(storage(&at))).unwrap();
+    r.offer(Vec::new()).unwrap();
+    r.offer(vec![storage(&at)]).unwrap();
     assert_eq!(r.answer(&cmd(op::GET_OBJECT_INFO, &[a]), None).code, response::INVALID_OBJECT_HANDLE, "a storage offered again starts afresh");
     fs::remove_dir_all(&at).unwrap();
 }
@@ -190,10 +232,10 @@ fn entries_keep_their_handles_from_one_session_and_connection_to_the_next() {
 fn an_open_session_is_told_as_the_storage_goes_and_comes() {
     let at = scratch("offer");
     let mut r = open(&at);
-    assert_eq!(r.offer(None).unwrap(), [Event { code: event::STORE_REMOVED, param: STORAGE_ID }]);
+    assert_eq!(r.offer(Vec::new()).unwrap(), [Event { code: event::STORE_REMOVED, param: STORAGE_ID }]);
     assert_eq!(dataset(r.answer(&cmd(op::GET_STORAGE_IDS, &[]), None)), [0, 0, 0, 0]);
     assert_eq!(r.answer(&cmd(op::GET_OBJECT_HANDLES, &[0xFFFF_FFFF, 0, 0xFFFF_FFFF]), None).code, response::INVALID_STORAGE_ID);
-    assert_eq!(r.offer(Some(storage(&at))).unwrap(), [Event { code: event::STORE_ADDED, param: STORAGE_ID }]);
+    assert_eq!(r.offer(vec![storage(&at)]).unwrap(), [Event { code: event::STORE_ADDED, param: STORAGE_ID }]);
     assert!(handles(&mut r, 0xFFFF_FFFF, 0).is_empty());
     fs::remove_dir_all(&at).unwrap();
 }

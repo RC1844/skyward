@@ -219,19 +219,19 @@ fn power(target: Target) -> Result<()> {
     })
 }
 
-/// File transfer: the service offering internal storage to a computer over
-/// USB, whether it offers the storage now, and the zone it tells the times
-/// of files in.
+/// File transfer: the service offering storage to a computer over USB,
+/// whether it offers storages now, and the zone it tells the times of files in.
 struct Transfer {
     service: skyward_mtp::Service,
-    /// The root the computer was given, and none while it is given nothing.
-    offered: Option<PathBuf>,
+    /// The roots the computer was given, in the order it was given them, and
+    /// none while it is given nothing.
+    offered: Vec<PathBuf>,
     zone: TimeZone,
 }
 
 impl Transfer {
     /// Serve file transfer; the port offers it from when it next rests.
-    fn start(cfg: &DeviceConfig, info: &skyward_info::DeviceInfo, zone: &TimeZone, top: Option<&Path>) -> Result<Transfer> {
+    fn start(cfg: &DeviceConfig, info: &skyward_info::DeviceInfo, zone: &TimeZone, tops: &[&Path]) -> Result<Transfer> {
         let device = skyward_mtp::Device {
             manufacturer: cfg.device.brand.clone(),
             model: info.model.clone(),
@@ -240,29 +240,35 @@ impl Transfer {
             name: info.model.clone(),
             battery: Box::new(|| skyward_info::battery_now().ok().flatten().map(|b| b.level)),
         };
-        let storage = top.map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description: skyward_ui::fmt::storage_name(Lang::Hans).into() });
+        let storage = tops.iter().map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description: skyward_ui::fmt::storage_name(Lang::Hans).into(), card: *top == Path::new(CARD) }).collect();
         let service = skyward_mtp::Service::start(device, zone.clone(), storage)?;
         skyward_sys::usb::set_mtp(true);
-        Ok(Transfer { service, offered: None, zone: zone.clone() })
+        Ok(Transfer { service, offered: tops.iter().map(|p| p.to_path_buf()).collect(), zone: zone.clone() })
     }
 
     /// Offer the storage `top` names, for the computer in `lang`, or take it
     /// back. Once this returns, nothing the computer had under way in it
     /// goes on.
-    fn offer(&mut self, top: Option<&Path>, lang: Lang) -> Result<()> {
-        if top != self.offered.as_deref() {
+    fn offer(&mut self, tops: &[&Path], lang: Lang) -> Result<()> {
+        let same = tops.len() == self.offered.len() && tops.iter().zip(&self.offered).all(|(a, b)| *a == b.as_path());
+        if !same {
             // The card is mounted read-only while the pages only read it: a
             // computer that writes into it is given it writable, and it goes
             // back to read-only when it lets it go.
-            if top == Some(Path::new(CARD)) {
+            let had = self.offered.iter().any(|p| p == Path::new(CARD));
+            let has = tops.iter().any(|p| *p == Path::new(CARD));
+            if has && !had {
                 skyward_block::mount::remount_writable(Path::new(CARD), true).context("make the card writable for the computer")?;
-            } else if self.offered.as_deref() == Some(Path::new(CARD)) {
+            } else if had && !has {
                 let _ = skyward_block::mount::remount_writable(Path::new(CARD), false);
             }
-            let description = skyward_ui::fmt::storage_name(lang).into();
-            let storage = top.map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description });
+            let description: String = skyward_ui::fmt::storage_name(lang).into();
+            let storage: Vec<skyward_mtp::Storage> = tops
+                .iter()
+                .map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description: description.clone(), card: *top == Path::new(CARD) })
+                .collect();
             self.service.offer(storage)?;
-            self.offered = top.map(Path::to_path_buf);
+            self.offered = tops.iter().map(|p| p.to_path_buf()).collect();
         }
         Ok(())
     }
@@ -277,16 +283,18 @@ impl Transfer {
 }
 
 /// What the computer is given when file transfer starts: the installed
-/// system's storage where it is open, and the card otherwise.
-fn offered_top(app: &App) -> Option<&'static Path> {
+/// system's storage where it is open and the card beside it, and the card
+/// alone while data stays closed.
+fn offered_tops(app: &App) -> Vec<&'static Path> {
+    let mut tops = Vec::new();
     // The card is named from the first moment, before the pages have found
     // it: a computer that opens a session as the function is bound else
     // finds a device with nothing in it, and gives up before the card is up.
     if app.state.data.storage_open() {
-        Some(Path::new(skyward_crypto::data::SDCARD))
-    } else {
-        Some(Path::new(CARD))
+        tops.push(Path::new(skyward_crypto::data::SDCARD));
     }
+    tops.push(Path::new(CARD));
+    tops
 }
 
 /// Where the settings are kept: the folder the phone's configuration names,
@@ -301,7 +309,7 @@ fn settings_place(cfg: &DeviceConfig) -> Option<&Path> {
 /// work can start, which the page is told otherwise.
 fn withhold(transfer: &mut Option<Transfer>, app: &mut App, now: u64) -> Result<bool> {
     let Some(t) = transfer else { return Ok(true) };
-    match t.offer(None, app.state.lang) {
+    match t.offer(&[], app.state.lang) {
         Ok(()) => Ok(true),
         Err(e) => {
             skyward_sys::kmsg(&format!("file transfer kept internal storage: {e:#}"))?;
@@ -1503,7 +1511,7 @@ impl<'a> Pages<'a> {
         let port_at = Instant::now();
         let mut transfer: Option<Transfer> = None;
         if app.state.file_transfer {
-            match Transfer::start(cfg, &info, app.state.zone(), offered_top(&app)) {
+            match Transfer::start(cfg, &info, app.state.zone(), &offered_tops(&app)) {
                 Ok(t) => transfer = Some(t),
                 Err(e) => {
                     skyward_sys::kmsg(&format!("file transfer did not start: {e:#}"))?;
@@ -2618,18 +2626,18 @@ impl Pages<'_> {
         let kept = match &mut self.transfer {
             Some(t) if !t.service.running() => Err(anyhow!("the file transfer service ended")),
             Some(t) => {
-                // The installed system's storage where it is open, and the
-                // card otherwise: a phone whose data partition stays closed
-                // has nothing else to hand the computer.
-                let top = if self.app.state.data.storage_open() {
-                    Some(Path::new(skyward_crypto::data::SDCARD))
-                } else if self.app.state.place_open(Place::Card) {
-                    Some(Path::new(CARD))
-                } else {
-                    None
-                };
-                let offer = if self.eraser.is_none() && self.installer.is_none() { top } else { None };
-                t.offer(offer, self.app.state.lang).and_then(|()| {
+                // The installed system's storage where it is open, the card
+                // beside it when one is shown; a phone whose data partition
+                // stays closed has only the card to hand the computer.
+                let mut tops: Vec<&Path> = Vec::new();
+                if self.app.state.data.storage_open() {
+                    tops.push(Path::new(skyward_crypto::data::SDCARD));
+                }
+                if self.app.state.place_open(Place::Card) {
+                    tops.push(Path::new(CARD));
+                }
+                let offer = if self.eraser.is_none() && self.installer.is_none() { tops } else { Vec::new() };
+                t.offer(&offer, self.app.state.lang).and_then(|()| {
                     if &t.zone != self.app.state.zone() {
                         t.zone = self.app.state.zone().clone();
                         t.service.set_zone(t.zone.clone())?;
@@ -3251,7 +3259,7 @@ impl Pages<'_> {
     fn file_transfer(&mut self, on: bool, now: u64) -> Result<()> {
         let rests = !self.fastboot && !self.sideloading;
         match (on, self.transfer.take()) {
-            (true, None) => match Transfer::start(self.cfg, &self.info, self.app.state.zone(), offered_top(&self.app)) {
+            (true, None) => match Transfer::start(self.cfg, &self.info, self.app.state.zone(), &offered_tops(&self.app)) {
                 Ok(t) => {
                     self.transfer = Some(t);
                     if rests

@@ -36,9 +36,9 @@ const GIVE_BACK: Duration = Duration::from_secs(10);
 const PORT_SWITCH: Duration = Duration::from_secs(5);
 
 enum Message {
-    /// Offer this storage, or none; the sender hears once nothing is under
-    /// way in the storage offered before.
-    Offer(Option<Storage>, Sender<()>),
+    /// Offer these storages, or none; the sender hears once nothing is under
+    /// way in the storages offered before.
+    Offer(Vec<Storage>, Sender<()>),
     Zone(TimeZone),
     Stop,
 }
@@ -79,7 +79,7 @@ pub struct Service {
 impl Service {
     /// Set the MTP function up and serve it: init can bind it from now on,
     /// and the computer finds no storage until one is offered.
-    pub fn start(device: Device, zone: TimeZone, storage: Option<Storage>) -> Result<Service> {
+    pub fn start(device: Device, zone: TimeZone, storage: Vec<Storage>) -> Result<Service> {
         let (messages, asked) = worker::telling().context("make the MTP thread's wake pipe")?;
         let port = Link::open(asked.fd())?;
         let kernel = port.is_kernel();
@@ -133,8 +133,8 @@ impl Service {
     /// Offer `storage`, or none. Once this returns, nothing the computer
     /// had under way in the storage offered before goes on: a transfer is
     /// broken off and long work on files stops.
-    pub fn offer(&self, storage: Option<Storage>) -> Result<()> {
-        let _ = skyward_sys::kmsg(&format!("mtp: the computer is offered {:?}", storage.as_ref().map(|s| s.top.display().to_string())));
+    pub fn offer(&self, storage: Vec<Storage>) -> Result<()> {
+        let _ = skyward_sys::kmsg(&format!("mtp: the computer is offered {:?}", storage.iter().map(|s| s.top.display().to_string()).collect::<Vec<_>>()));
         let (done, given) = mpsc::channel();
         self.stop.store(true, Ordering::Relaxed);
         // The kernel's read waits in the driver and ignores the wake pipe:
