@@ -468,6 +468,7 @@ restart = "{how}. Drücke Enter, um sie neu zu starten"
 
 [transfer]
 storage_name = "Interner gemeinsamer Speicher"
+card_name = "SD-Karte"
 kept = "Dateiübertragung konnte nicht gestoppt werden: {why}"
 failed = "Dateiübertragung konnte nicht eingeschaltet werden: {why}"
 left_on = "Dateiübertragung konnte nicht ausgeschaltet werden: {why}"

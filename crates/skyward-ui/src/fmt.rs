@@ -1080,6 +1080,11 @@ pub fn storage_name(l: Lang) -> &'static str {
     l.pick(texts::transfer::STORAGE_NAME)
 }
 
+/// What a computer is told a card in the phone's own slot is called.
+pub fn card_name(l: Lang) -> &'static str {
+    l.pick(texts::transfer::CARD_NAME)
+}
+
 /// File transfer kept internal storage from work that needed it back, as
 /// the system says why.
 pub fn transfer_kept(l: Lang, why: &str) -> String {

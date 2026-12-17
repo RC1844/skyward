@@ -465,6 +465,7 @@ restart = "{how}。按「回车」重新启动"
 
 [transfer]
 storage_name = "内部存储设备"
+card_name = "SD 卡"
 kept = "未能停止文件传输：{why}"
 failed = "无法开启文件传输：{why}"
 left_on = "关闭文件传输失败：{why}"

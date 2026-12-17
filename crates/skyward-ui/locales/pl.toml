@@ -474,6 +474,7 @@ restart = "{how}. Naciśnij Enter, aby uruchomić ją ponownie"
 
 [transfer]
 storage_name = "Wewnętrzna pamięć współdzielona"
+card_name = "Karta SD"
 kept = "Nie udało się zatrzymać przesyłania plików: {why}"
 failed = "Nie udało się włączyć przesyłania plików: {why}"
 left_on = "Nie udało się wyłączyć przesyłania plików: {why}"

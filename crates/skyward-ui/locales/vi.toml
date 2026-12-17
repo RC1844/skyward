@@ -468,6 +468,7 @@ restart = "{how}. Nhấn Enter để chạy lại"
 
 [transfer]
 storage_name = "Bộ nhớ trong dùng chung"
+card_name = "Thẻ SD"
 kept = "Không dừng được truyền tệp: {why}"
 failed = "Không bật được truyền tệp: {why}"
 left_on = "Không tắt được truyền tệp: {why}"

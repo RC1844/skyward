@@ -471,6 +471,7 @@ restart = "{how}. Pressione Enter para iniciá-lo de novo"
 
 [transfer]
 storage_name = "Armazenamento interno compartilhado"
+card_name = "Cartão SD"
 kept = "Falha ao parar a transferência de arquivos: {why}"
 failed = "Falha ao ativar a transferência de arquivos: {why}"
 left_on = "Falha ao desativar a transferência de arquivos: {why}"

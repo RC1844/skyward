@@ -465,6 +465,7 @@ restart = "{how}. Tekan Enter untuk memulainya lagi"
 
 [transfer]
 storage_name = "Penyimpanan bersama internal"
+card_name = "Kartu SD"
 kept = "Tidak dapat menghentikan transfer file: {why}"
 failed = "Tidak dapat mengaktifkan transfer file: {why}"
 left_on = "Tidak dapat menonaktifkan transfer file: {why}"

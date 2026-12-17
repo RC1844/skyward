@@ -35,19 +35,17 @@ pub fn link(link: &str, target: &Path) -> Result<()> {
     std::os::unix::fs::symlink(target, at).with_context(|| format!("link {link} to {}", target.display()))
 }
 
-/// Take the link `link` away, where it is a link.
-pub fn unlink(link: &str) -> Result<()> {
-    let at = Path::new(link);
-    match std::fs::symlink_metadata(at) {
-        Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(at).with_context(|| format!("take away the link {link}")),
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("look at {link}")),
-    }
-}
-
 /// Where the installed system is also named.
 pub const SYSTEM: &str = "/system_installed";
 
-/// Where the card in the phone's own slot is also named.
-pub const SDCARD: &str = "/sdcard";
+/// Where Android names a card by its filesystem UUID, as in `/storage/829D-18FC`.
+pub fn card_storage(uuid: &str) -> String {
+    format!("/storage/{uuid}")
+}
+
+/// Make the Android name for a card: `/storage/<UUID>` naming the card's
+/// mount point at `at`, creating `/storage` if need be.
+pub fn link_card(uuid: &str, at: &Path) -> Result<()> {
+    std::fs::create_dir_all("/storage").context("make /storage")?;
+    link(&card_storage(uuid), at)
+}

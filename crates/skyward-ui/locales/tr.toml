@@ -468,6 +468,7 @@ restart = "{how}. Yeniden başlatmak için Enter'a basın"
 
 [transfer]
 storage_name = "Dahili olarak paylaşılan depolama alanı"
+card_name = "SD kart"
 kept = "Dosya aktarımı durdurulamadı: {why}"
 failed = "Dosya aktarımı açılamadı: {why}"
 left_on = "Dosya aktarımı kapatılamadı: {why}"

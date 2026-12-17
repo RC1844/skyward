@@ -471,6 +471,7 @@ restart = "{how}. Appuyez sur Entrée pour le relancer"
 
 [transfer]
 storage_name = "Espace de stockage interne partagé"
+card_name = "Carte SD"
 kept = "Impossible d’arrêter le transfert de fichiers\u00A0: {why}"
 failed = "Impossible d’activer le transfert de fichiers\u00A0: {why}"
 left_on = "Impossible de désactiver le transfert de fichiers\u00A0: {why}"

@@ -240,7 +240,13 @@ impl Transfer {
             name: info.model.clone(),
             battery: Box::new(|| skyward_info::battery_now().ok().flatten().map(|b| b.level)),
         };
-        let storage = tops.iter().map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description: skyward_ui::fmt::storage_name(Lang::Hans).into(), card: *top == Path::new(CARD) }).collect();
+        let description = |top: &&Path| -> String {
+            match *top == Path::new(CARD) {
+                true => skyward_ui::fmt::card_name(Lang::Hans).into(),
+                false => skyward_ui::fmt::storage_name(Lang::Hans).into(),
+            }
+        };
+        let storage = tops.iter().map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description: description(top), card: *top == Path::new(CARD) }).collect();
         let service = skyward_mtp::Service::start(device, zone.clone(), storage)?;
         skyward_sys::usb::set_mtp(true);
         Ok(Transfer { service, offered: tops.iter().map(|p| p.to_path_buf()).collect(), zone: zone.clone() })
@@ -262,10 +268,15 @@ impl Transfer {
             } else if had && !has {
                 let _ = skyward_block::mount::remount_writable(Path::new(CARD), false);
             }
-            let description: String = skyward_ui::fmt::storage_name(lang).into();
+            let description = |top: &&Path| -> String {
+                match *top == Path::new(CARD) {
+                    true => skyward_ui::fmt::card_name(lang).into(),
+                    false => skyward_ui::fmt::storage_name(lang).into(),
+                }
+            };
             let storage: Vec<skyward_mtp::Storage> = tops
                 .iter()
-                .map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description: description.clone(), card: *top == Path::new(CARD) })
+                .map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description: description(top), card: *top == Path::new(CARD) })
                 .collect();
             self.service.offer(storage)?;
             self.offered = tops.iter().map(|p| p.to_path_buf()).collect();
@@ -625,6 +636,33 @@ fn look_for_card(plugged: &mut Option<Plugged>, seen: &mut Option<String>) -> Re
     look_for_removable(plugged, seen, skyward_block::card::cards, CARD, "card")
 }
 
+/// The filesystem UUID a vfat card goes by, which Android names its mount
+/// point after (/storage/829D-18FC): read from the partition that holds it.
+fn card_uuid(drive: &Drive) -> Result<Option<String>> {
+    for (part, _) in &drive.parts {
+        let device = Path::new("/dev/block").join(part);
+        match skyward_block::probe::uuid(&device) {
+            Ok(Some(uuid)) => return Ok(Some(uuid)),
+            Ok(None) => {}
+            Err(_) => {}
+        }
+    }
+    Ok(None)
+}
+
+/// Take away the Android names of a card that is gone: every link in
+/// /storage that points at the card's mount point.
+fn unlink_card_aliases() {
+    let storage = Path::new("/storage");
+    let Ok(entries) = fs::read_dir(storage) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if fs::read_link(&path).is_ok_and(|target| target == Path::new(CARD)) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// Look for a removable drive of the kind `find` gives: one gone is taken
 /// away from where it was shown, even with files on it still open, and one
 /// found in two looks running is shown, the kernel having listed its
@@ -645,9 +683,10 @@ fn look_for_removable(
         if p.shown.is_ok() {
             skyward_block::mount::umount_detach(Path::new(at))?;
         }
-        // The name the card goes by goes with it.
+        // The name the card goes by goes with it: every /storage/<UUID> link
+        // that names the card's mount point is taken away.
         if at == CARD {
-            crate::alias::unlink(crate::alias::SDCARD)?;
+            unlink_card_aliases();
         }
         skyward_sys::kmsg(&format!("{what} {} is gone", p.drive.disk))?;
         *plugged = None;
@@ -680,12 +719,15 @@ fn look_for_removable(
             }
         }
     };
-    // The card is also named where Android keeps the external one, and taken
-    // away from there with it.
+    // The card is named where Android keeps an external volume: /storage/
+    // <filesystem UUID>, not /sdcard which is the internal shared storage.
     if at == CARD {
-        match &shown {
-            Ok(()) => crate::alias::link(crate::alias::SDCARD, Path::new(at))?,
-            Err(_) => crate::alias::unlink(crate::alias::SDCARD)?,
+        let uuid = match &shown {
+            Ok(()) => card_uuid(&drive).ok().flatten(),
+            Err(_) => None,
+        };
+        if let (Ok(()), Some(uuid)) = (&shown, &uuid) {
+            crate::alias::link_card(uuid, Path::new(at))?;
         }
     }
 

@@ -465,6 +465,7 @@ restart = "{how}。按「Enter」重新啟動"
 
 [transfer]
 storage_name = "內部儲存裝置"
+card_name = "SD 卡"
 kept = "無法停止檔案傳輸：{why}"
 failed = "無法開啟檔案傳輸：{why}"
 left_on = "關閉檔案傳輸失敗：{why}"

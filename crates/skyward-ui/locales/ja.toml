@@ -465,6 +465,7 @@ restart = "{how}。Enter を押すともう一度起動します"
 
 [transfer]
 storage_name = "内部共有ストレージ"
+card_name = "SD カード"
 kept = "ファイル転送を停止できませんでした：{why}"
 failed = "ファイル転送をオンにできませんでした：{why}"
 left_on = "ファイル転送をオフにできませんでした：{why}"

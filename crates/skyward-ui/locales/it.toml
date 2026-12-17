@@ -471,6 +471,7 @@ restart = "{how}. Premi Invio per riavviarla"
 
 [transfer]
 storage_name = "Memoria condivisa interna"
+card_name = "Scheda SD"
 kept = "Impossibile interrompere il trasferimento file: {why}"
 failed = "Impossibile attivare il trasferimento file: {why}"
 left_on = "Impossibile disattivare il trasferimento file: {why}"

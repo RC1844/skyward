@@ -543,6 +543,7 @@ restart = "{how}. Press Enter to start it again"
 [transfer]
 # What a computer is told internal storage is called.
 storage_name = "Internal shared storage"
+card_name = "SD card"
 kept = "Couldn't stop file transfer: {why}"
 failed = "Couldn't turn on file transfer: {why}"
 left_on = "Couldn't turn off file transfer: {why}"

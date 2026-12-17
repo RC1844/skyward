@@ -37,6 +37,23 @@ fn named(said: &str) -> Option<String> {
     })
 }
 
+/// The UUID blkid gives the filesystem on `device`, such as the
+/// `829D-18FC` a vfat card goes by: what Android names its mount point
+/// after.
+pub fn uuid(device: &Path) -> Result<Option<String>> {
+    let path = tools::path(device)?;
+    let ran = tools::find(BOX)?.run(&[BLKID.to_string(), path.clone()])?;
+    Ok(uuid_in(&ran.said))
+}
+
+/// The `UUID="…"` field of a blkid line.
+fn uuid_in(said: &str) -> Option<String> {
+    said.split_whitespace().find_map(|field| {
+        let value = field.strip_prefix("UUID=")?.trim_matches('"');
+        (!value.is_empty()).then(|| value.to_string())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +68,15 @@ mod tests {
     fn a_partition_blkid_makes_nothing_of_holds_no_filesystem_it_knows() {
         assert_eq!(named(""), None, "a partition it says nothing about");
         assert_eq!(named("/dev/block/dm-8: PTTYPE=\"dos\""), None, "a partition table is not a filesystem");
+    }
+
+    #[test]
+    fn the_uuid_is_the_one_blkid_prints() {
+        assert_eq!(
+            uuid_in("/dev/block/mmcblk0p1: SEC_TYPE=\"msdos\" UUID=\"829D-18FC\" TYPE=\"vfat\"").as_deref(),
+            Some("829D-18FC")
+        );
+        assert_eq!(uuid_in(""), None);
+        assert_eq!(uuid_in("/dev/block/mmcblk0p1: TYPE=\"vfat\""), None);
     }
 }
