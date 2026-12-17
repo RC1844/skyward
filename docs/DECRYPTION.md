@@ -1159,3 +1159,19 @@ SHA-256 7206c0a8eac02dcdddecb04d22ce640d0cde81030fa9cb4d6e223949c0099798。
 解锁后: /storage/emulated/0 -> /sdcard；/storage/self/primary -> /storage/emulated/0
 Windows: "SD 卡" 与 "内部存储设备" 两个存储，各自独立
 ```
+
+### 12.19 Wi-Fi 第二次起不来：接口控制 socket 残留（2026-12-18，b46f660）
+
+现象：一次 `skyward wlan` 诊断（On → 扫描 → 退出时 Off）成功跑完后，再跑就
+`power: Failed("wpa_supplicant did not take wlan0: FAIL")`，Wi-Fi 起不来。
+
+根因：supplicant 在 INTERFACE_ADD 时于 `-O` 目录建接口控制 socket
+（`/skyward/run/supplicant/sockets/wlan0`），上一次的残留会挡住下一次的 bind →
+wpa_supplicant 对 INTERFACE_ADD 回 FAIL。非抽象分支本来就有“开跑前删旧 socket”，
+抽象控制（MTK）分支漏了。修复：`start_supplicant` 抽象分支 spawn 前把
+`sockets/<iface>` 删掉（存在才删）。
+
+真机验证（b46f660）：连续 4 次 On/Off 周期都 power: On + 扫到网络；手工在
+`sockets/wlan0` 放一个残留文件也能被清掉并正常起来。
+`skyward wlan` 的 supplicant stderr 改写到 `/skyward/run/wpa_supplicant.log`
+（该 supplicant 的 debug 输出不走 stderr，文件为空，留作以后）。
