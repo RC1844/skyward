@@ -125,6 +125,8 @@ if ($uuid) {
 # --- 6. MTP offers the internal storage and the card together ---------------
 $offered = Dev-Sh "grep -E 'mtp: the computer is offered' /skyward/run/recovery.log | tail -1"
 Check "MTP offers internal storage and the card together after unlock" ($offered -match '/sdcard' -and $offered -match '/mnt/card') $offered.Trim()
+$offeredLocked = Dev-Sh "grep -E 'mtp: the computer is offered' /skyward/run/recovery.log | grep '/mnt/card' | grep -v '/sdcard' | head -1"
+Check "MTP offered only the card while data was locked" ($offeredLocked -match '/mnt/card' -and $offeredLocked -notmatch '/sdcard') $offeredLocked.Trim()
 
 # --- 7. No recovery failure (update page and others) ------------------------
 $failedLog = Dev-Sh "grep -cE 'recovery failed|panicked' /skyward/run/recovery.log"
@@ -155,6 +157,8 @@ if (-not $SkipWlan) {
 # --- 9. The touch panel is there (its firmware loads a few seconds in) -------
 $touch = Dev-Sh "grep -c 'NVTCapacitiveTouchScreen' /proc/bus/input/devices"
 Check "the touch panel is registered as an input device" ([int]($touch.Trim() | Select-Object -First 1) -ge 1) ("devices=" + ($touch.Trim() -replace '\s+',' '))
+$noPanel = Dev-Sh "grep -c 'no touch panel came up' /skyward/run/recovery.log"
+Check "the UI found the touch panel (no keys-only fallback)" ([int]($noPanel.Trim() | Select-Object -First 1) -eq 0) ("no-panel lines=" + ($noPanel.Trim() -replace '\s+',' '))
 
 Write-Host ""
 Write-Host ("{0} passed, {1} failed" -f $script:pass, $script:fail) -ForegroundColor ($(if ($script:fail -eq 0) { "Green" } else { "Red" }))
