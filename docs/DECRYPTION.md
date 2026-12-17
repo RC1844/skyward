@@ -1068,3 +1068,31 @@ exit_group(-1)  → 255
 模块全 Live，WMT ready=yes，NVRAM 已由 wlan_assistant 写入（WR-BUF:NVRAM length 2060），
 supplicant 已常驻，但 driver probe 没有创建 wlan0——WiFi func 未打开（MTK 私有
 func-control/ioctl 序列）。需在 MTK 驱动层确认打开 wifi func 的调用。
+
+### 12.15 MTK WiFi 全部打通（2026-12-17）
+
+从内核到 supplicant 的所有环节在 begonia 上跑通，`skyward wlan` 诊断显示 Starting → On，
+wlan0/wlan1/p2p0 出现。完整链条（每步都有真机证据）：
+
+1. **内核匹配**：模块 vermagic gf5482f5，打包用 `--kernel` 换内核，recovery 内核同版；
+2. **驱动**：6 个 MTK 模块 insmod 全成功；
+3. **芯片前置链**（新增 `[wlan].setup`，按手机 init 顺序）：
+   - `wmt_loader`（oneshot，等 vendor.connsys.driver.ready=yes）：下载固件、识别 chipid；
+   - `wmt_launcher -p /vendor/firmware/ -o 1`（daemon）：保持芯片供电；
+   - shell 步骤：挂 nvdata、复制 APCFG/APRDEB/WIFI 到 /data/vendor/nvramwifi、
+     setprop vendor.mtk.nvram.ready、启动 wlan_assistant（写 NVRAM 到驱动，dmesg WR-BUF:NVRAM）；
+4. **func on**：`writes = [{path="/dev/wmtWifi", value="1"}]` —— 反汇编
+   libwifi-hal.so 的 wifi_change_driver_state 发现就是 `open("/dev/wmtWifi", O_WRONLY)`
+   后写字符串 "1"。dmesg 出现 `wmt_func_wifi_on`、`w:2`，驱动 register_netdev 出 wlan0；
+5. **supplicant**：`-g@android:wpa_wlan0` 走 android_get_control_socket，必须把 init 的
+   socket fd 通过 `ANDROID_SOCKET_wpa_wlan0` 交接（strace 确认缺它就 exit 255）；
+   socket 是文件 `/dev/socket/wpa_wlan0`（冒号后的名字），Control 连它而非抽象地址。
+
+提交：`69d7605`(--kernel)、`fa2e858`/`ac25073`/`f863a80`(socket 交接)、
+`36676b4`/`4d41689`([wlan].setup)、`3e342d2`(socket 路径修正 + wlan 诊断命令)。
+
+最终镜像 `target/begonia/skyward-begonia-3e342d2-wifi-final.img`
+SHA-256 c635f1c095356ae4bb9dc98b65650dc75cd8610988547f21cdfb1e893e969a01。
+
+诊断命令 `skyward wlan --seconds N` 直接跑 UI 同样的 bring-up 并打印 power 状态，
+不用触摸屏幕即可验收 WiFi。
