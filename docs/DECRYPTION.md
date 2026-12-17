@@ -1096,3 +1096,20 @@ SHA-256 c635f1c095356ae4bb9dc98b65650dc75cd8610988547f21cdfb1e893e969a01。
 
 诊断命令 `skyward wlan --seconds N` 直接跑 UI 同样的 bring-up 并打印 power 状态，
 不用触摸屏幕即可验收 WiFi。
+
+### 12.16 扫描修好：supplicant 要先添加接口（2026-12-17）
+
+WiFi 起来后（power: On）但扫描列表为空。诊断发现：
+
+- 全局控制 socket（/dev/socket/wpa_wlan0）上 `INTERFACES` 返回空——supplicant 没有任何接口；
+- `SCAN` 在全局 socket 上回 `UNKNOWN COMMAND`（它是接口级命令）；
+- strace 显示 `INTERFACE_ADD wlan0` 之后 supplicant 在 `/skyward/run/supplicant/sockets/wlan0`
+  创建了**接口控制 socket**，接口命令要发到那里。
+
+修复（提交 7cac73c）：`start()` 里启动 supplicant 后，先用全局 socket 发
+`INTERFACE_ADD <interface>`，再打开接口控制 socket `/skyward/run/supplicant/sockets/<if>`
+作为 control/monitor。`skyward wlan --scan` 真机验证：Starting → On → 扫描出 7 个真实网络
+（HXGJ-8、919、ChinaNet-MwDD…）。
+
+镜像 `target/begonia/skyward-begonia-7cac73c-wifi-scan.img`
+SHA-256 7206c0a8eac02dcdddecb04d22ce640d0cde81030fa9cb4d6e223949c0099798。
