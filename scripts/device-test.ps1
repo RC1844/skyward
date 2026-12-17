@@ -96,20 +96,20 @@ Check "recovery service is running" ($recovery -match "running") $recovery.Trim(
 $kernel = Dev-Sh "uname -r"
 Check "kernel is the one matched to the vendor modules (gf5482f5)" ($kernel -match "gf5482f58b813") $kernel.Trim()
 
-# --- 2. The three fscrypt keys are with the kernel --------------------------
-$keys = Dev-Sh "cat /proc/keys 2>/dev/null | grep -c '\._fscrypt'"
-Check "fscrypt keys are held by the kernel (3: shared DE, user DE, CE)" ([int]($keys.Trim() | Select-Object -First 1) -ge 3) ("count=" + ($keys.Trim() -replace '\s+',' '))
-
-# --- 3. DE (device-encrypted) storage is readable ---------------------------
+# --- 2. DE (device-encrypted) storage is readable ---------------------------
 $userDe = Dev-Sh "ls /data/user_de/0 2>/dev/null | head -3 | tr '\n' ' '"
 Check "DE user storage lists plaintext package names" ($userDe -match "android|com\.") ($userDe.Trim())
 
 $top = Dev-Sh "ls /data 2>/dev/null | grep -cE '^(app|system_de|user_de|unencrypted)$'"
 Check "DE /data top-level directories are plaintext" ([int]($top.Trim() | Select-Object -First 1) -ge 3) ("matched=" + ($top.Trim() -replace '\s+',' '))
 
-# --- 4. Unlock with the credential opens CE ---------------------------------
+# --- 3. Unlock with the credential opens CE ---------------------------------
 $unlocked = Dev-Sh "cd /tmp && ./skyward.test data --credential $Credential 2>&1 | tail -1"
 Check "CE unlocks with the credential (every user's own files can be read)" ($unlocked -match "every user's own files can be read") $unlocked.Trim()
+
+# --- 4. The three fscrypt keys are with the kernel (after the unlock) -------
+$keys = Dev-Sh "cat /proc/keys 2>/dev/null | grep -c '\._fscrypt'"
+Check "fscrypt keys are held by the kernel (3: shared DE, user DE, CE)" ([int]($keys.Trim() | Select-Object -First 1) -ge 3) ("count=" + ($keys.Trim() -replace '\s+',' '))
 
 # --- 5. Android-standard storage mount points and aliases -------------------
 $links = Dev-Sh "readlink /storage/emulated/0; readlink /storage/self/primary; ls /storage | grep -E '^[0-9A-F]{4}-[0-9A-F]{4}$' | head -1"
@@ -123,10 +123,19 @@ if ($uuid) {
 }
 
 # --- 6. MTP offers the internal storage and the card together ---------------
-$offered = Dev-Sh "grep -E 'mtp: the computer is offered' /skyward/run/recovery.log | tail -1"
-Check "MTP offers internal storage and the card together after unlock" ($offered -match '/sdcard' -and $offered -match '/mnt/card') $offered.Trim()
 $offeredLocked = Dev-Sh "grep -E 'mtp: the computer is offered' /skyward/run/recovery.log | grep '/mnt/card' | grep -v '/sdcard' | head -1"
 Check "MTP offered only the card while data was locked" ($offeredLocked -match '/mnt/card' -and $offeredLocked -notmatch '/sdcard') $offeredLocked.Trim()
+# The MTP service follows the pages' own state: only the PIN on the phone's
+# screen (not this script's CLI unlock) tells it the owner's files are open.
+# Right after a reboot the phone is still on the lock screen, so check this
+# only once the pages have been unlocked by hand.
+$uiUnlocked = Dev-Sh "grep -c 'characters entered' /skyward/run/recovery.log"
+if ([int]($uiUnlocked.Trim() | Select-Object -First 1) -gt 0) {
+    $offered = Dev-Sh "grep -E 'mtp: the computer is offered' /skyward/run/recovery.log | tail -1"
+    Check "MTP offers internal storage and the card together after unlock" ($offered -match '/sdcard' -and $offered -match '/mnt/card') $offered.Trim()
+} else {
+    Write-Host "NOTE  the phone is on the lock screen: enter the PIN on it, then run this script again to check MTP offers both storages" -ForegroundColor Yellow
+}
 
 # --- 7. No recovery failure (update page and others) ------------------------
 $failedLog = Dev-Sh "grep -cE 'recovery failed|panicked' /skyward/run/recovery.log"

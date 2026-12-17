@@ -35,6 +35,11 @@ const PARTITIONS: &str = "/skyward/wlan";
 /// recovery service's own folder.
 const HOME: &str = "/skyward/run/supplicant";
 
+/// What the supplicant says as it runs: it is started with its debug output
+/// on, so what it answers to the first INTERFACE_ADD and why can be read
+/// back when it fails.
+const SUPPLICANT_LOG: &str = "/skyward/run/wpa_supplicant.log";
+
 /// The user the supplicant takes on as it starts, who has to be able to
 /// make its socket.
 const WIFI: u32 = 1010;
@@ -809,6 +814,7 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
         let fd = control_socket.as_raw_fd();
         let fd_value = fd.to_string();
         let libraries = path.join(":");
+        let log = fs::File::create(SUPPLICANT_LOG).ok();
         let mut command = Process::new(&cfg.supplicant);
         command
             .arg(&override_ctrl)
@@ -819,7 +825,10 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
             .current_dir("/")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(match log {
+                Some(file) => Stdio::from(file),
+                None => Stdio::null(),
+            });
         unsafe {
             command.pre_exec(move || {
                 // The fd must survive the exec into the supplicant.
