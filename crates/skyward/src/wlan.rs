@@ -306,19 +306,37 @@ impl Station {
     fn start(&self) -> Result<Running> {
         bring_up(&self.cfg, &self.modules)?;
         let mut child = start_supplicant(&self.cfg, self.libraries.as_deref())?;
-        // With abstract_control set the phone's supplicant takes the socket
-        // made for it at /dev/socket/<name after the colon> as its global
-        // control; otherwise it is a file the supplicant creates for itself
-        // in its own folder under the interface's name.
-        let socket = match &self.cfg.abstract_control {
-            Some(name) => PathBuf::from(format!("/dev/socket/{}", name.rsplit(':').next().unwrap_or(name))),
-            None => Path::new(HOME).join("sockets").join(&self.cfg.interface),
-        };
-        let open = || Control::open(&socket);
+        // With abstract_control set the phone's supplicant listens on the
+        // socket init made for it at /dev/socket/<name after the colon>;
+        // that is the global control, and it has no interface of its own yet.
+        // Tell it to take this one, then talk to the interface's own control
+        // socket, which it makes under the folder given with -O. Without
+        // abstract_control the phone's own file socket is the interface one.
+        let interface_socket = Path::new(HOME).join("sockets").join(&self.cfg.interface);
         let connected = (|| -> Result<(Control, Control)> {
-            let control = open()?;
+            if let Some(name) = &self.cfg.abstract_control {
+                // The global control socket has no interface until one is
+                // added: SCAN and BSS on it answer UNKNOWN COMMAND. Add this
+                // phone's interface, then use the socket it makes for it.
+                let global = PathBuf::from(format!("/dev/socket/{}", name.rsplit(':').next().unwrap_or(name)));
+                let g = Control::open(&global)?;
+                ensure!(g.ask("PING")?.trim_end() == "PONG", "wpa_supplicant does not answer PING");
+                let added = g.ask(&format!("INTERFACE_ADD {}", self.cfg.interface))?;
+                ensure!(
+                    added.trim_end() == "OK" || added.trim_end() == interface_socket.to_string_lossy(),
+                    "wpa_supplicant did not take {}: {added}",
+                    self.cfg.interface
+                );
+                // The interface control socket appears with the interface.
+                let until = Instant::now() + SOCKET_WAIT;
+                while !interface_socket.exists() {
+                    ensure!(Instant::now() < until, "wpa_supplicant made no control socket for {}", self.cfg.interface);
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+            let control = Control::open(&interface_socket)?;
             ensure!(control.ask("PING")?.trim_end() == "PONG", "wpa_supplicant does not answer PING");
-            let monitor = open()?;
+            let monitor = Control::open(&interface_socket)?;
             monitor.attach()?;
             Ok((control, monitor))
         })();

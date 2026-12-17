@@ -223,6 +223,9 @@ enum Cmd {
         /// How long to watch after asking the WLAN on, in seconds.
         #[arg(long, default_value_t = 12)]
         seconds: u64,
+        /// After the WLAN is on, ask it to scan and print what it found.
+        #[arg(long)]
+        scan: bool,
     },
     /// Open the data partition with the key the phone keeps for it, check
     /// it and mount it writable as the phone does, and open each user's
@@ -495,7 +498,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(target_os = "android")]
-        Cmd::Wlan { config, seconds } => {
+        Cmd::Wlan { config, seconds, scan } => {
             let cfg = DeviceConfig::load(&config)?;
             let w = cfg.wlan.clone().context("the configuration names no WLAN")?;
             let modules: Vec<std::path::PathBuf> = cfg.modules.sources.iter().map(|s| skyward_modules::source_dir(s)).collect::<Result<Vec<_>>>()?;
@@ -505,6 +508,7 @@ fn main() -> Result<()> {
             worker.send(wlan::Command::On);
             let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
             let mut last = String::new();
+            let mut scanned = false;
             while std::time::Instant::now() < until {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 let (state, traffic) = worker.told();
@@ -514,8 +518,16 @@ fn main() -> Result<()> {
                         println!("power: {text}");
                         last = text;
                     }
+                    if scan && state.power == skyward_net::wlan::Power::On && !scanned {
+                        println!("asking for a scan");
+                        worker.send(wlan::Command::Scan);
+                        scanned = true;
+                    }
                     if !state.networks.is_empty() {
                         println!("networks: {}", state.networks.len());
+                        for n in &state.networks {
+                            println!("  {} ({})", n.name.replace('\0', "?"), n.signal);
+                        }
                     }
                 }
                 if let Some(t) = traffic { let _ = t; }
