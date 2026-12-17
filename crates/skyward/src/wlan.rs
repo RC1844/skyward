@@ -813,6 +813,16 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
         let variable = format!("ANDROID_SOCKET_{socket_name}");
         let fd = control_socket.as_raw_fd();
         let fd_value = fd.to_string();
+        // The interface's own control socket is made by the supplicant when
+        // it takes the interface (INTERFACE_ADD), in the folder -O names,
+        // and it is left behind when the supplicant ends. A run after the
+        // first would find the old file in the way of the bind and be
+        // answered FAIL: take it away first, as the file-socket path below
+        // does for its own.
+        let interface_socket = sockets.join(&cfg.interface);
+        if fs::symlink_metadata(&interface_socket).is_ok() {
+            fs::remove_file(&interface_socket).with_context(|| format!("take away {}", interface_socket.display()))?;
+        }
         let libraries = path.join(":");
         let log = fs::File::create(SUPPLICANT_LOG).ok();
         let mut command = Process::new(&cfg.supplicant);
