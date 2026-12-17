@@ -369,11 +369,11 @@ pwsh scripts/device-test.ps1 -Adb <adb.exe> -Credential 1234
 pwsh scripts/device-test.ps1 -SkipWlan          # 跳过 Wi-Fi（省时间）
 ```
 
-覆盖 14 项：recovery 服务在跑、内核匹配（gf5482f5）、内核 keyring 里三把 fscrypt 钥、
+覆盖 17 项：recovery 服务在跑、内核匹配（gf5482f5）、内核 keyring 里三把 fscrypt 钥、
 DE 用户目录明文包名、/data 顶层 DE 目录、CE 凭据解锁（"every user's own files can be read"）、
 /storage/emulated/0 → /sdcard、/storage/self/primary → /storage/emulated/0、
 SD 卡 vfat UUID 链接（/storage/829D-18FC → /mnt/card）、MTP 同时提供 /sdcard 与 /mnt/card、
-日志无 recovery failed、Wi-Fi 起（power: On）、扫描到网络。
+日志无 recovery failed、MTP 未解锁时只提供卡、Wi-Fi 起/已开、扫描到网络、触摸面板已注册且 UI 找到面板。
 
 本机实跑：**14 passed, 0 failed**（`-SkipWlan` 时 12 项）。
 
