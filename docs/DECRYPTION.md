@@ -1138,3 +1138,24 @@ SHA-256 7206c0a8eac02dcdddecb04d22ce640d0cde81030fa9cb4d6e223949c0099798。
 ```
 新增单元测试 `a_card_beside_the_internal_storage_has_its_own_id_and_handles`：
 两个 storage id、各自 handle 不冲突、对象属性 storage id 正确。
+
+### 12.18 MTP 名称与 Android 标准挂载点（2026-12-17）
+
+用户反馈：MTP 的 SD 卡名称错误、recovery 内部存储与 SD 卡的挂载点错误。
+
+- **MTP 名称**：多存储改动后两个 storage 都用了内部存储的 `storage_name`（"内部存储设备"），
+  电脑上两项同名。现给 SD 卡单独的本地化名称 `card_name`（"SD 卡" / "SD card" …），
+  写入全部 15 个 locale 的 `[transfer]`；`fmt::card_name(lang)` 供 `ui.rs` 按 card 区分。
+- **挂载点**：按 Android 标准：
+  - 内部共享存储仍是 `/sdcard`（`/data/media/0` bind），并新增
+    `/storage/emulated/0 -> /sdcard`、`/storage/self/primary -> /storage/emulated/0`；
+  - SD 卡不再占用 `/sdcard`：用 vfat UUID（`toybox blkid`，`probe::uuid()`）命名为
+    `/storage/<UUID>` → `/mnt/card`（本机 `829D-18FC`）；拔卡/关闭时清掉链接。
+- 未解锁：`/sdcard` 为空目录（不再是卡）；只有 `/storage/829D-18FC -> /mnt/card`。
+
+真机验证（aed294d 镜像）：
+```
+未解锁: /storage/829D-18FC -> /mnt/card；/sdcard 空
+解锁后: /storage/emulated/0 -> /sdcard；/storage/self/primary -> /storage/emulated/0
+Windows: "SD 卡" 与 "内部存储设备" 两个存储，各自独立
+```
