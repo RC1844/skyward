@@ -376,3 +376,21 @@ SD 卡 vfat UUID 链接（/storage/829D-18FC → /mnt/card）、MTP 同时提供
 日志无 recovery failed、Wi-Fi 起（power: On）、扫描到网络。
 
 本机实跑：**14 passed, 0 failed**（`-SkipWlan` 时 12 项）。
+
+#### 触摸启动延迟（2026-12-17 用 dmesg 定位）
+
+用户反馈「刚启动时触摸不可用，要等一会」。开机时间线（dmesg 实测）：
+
+- 1.44 s  NVT 触摸驱动 probe 开始，1.467 s `input: NVTCapacitiveTouchScreen` 注册（input2）
+- 1.508 s  `nvt_driver_init finished`
+- 7.13 s  Skyward recovery 起（`recovery up`），7.4 s 起 UI 运行
+- 15.58 s `nvt_update_firmware_request ... novatek_nt36672a_g7_fw02.bin`
+- 15.72 s `Update firmware success!` —— 触摸固件下完，面板才开始报点
+
+所以约 7.4 s → 15.7 s 这 8 秒里 UI 在但触摸不能点；这是内核 NVT 驱动的固件下载时序
+（kworker/u16:1 上延后执行），不是 Skyward 的逻辑（TOUCH_WAIT 5 s 时面板已被扫到，日志
+`no touch panel came up` 从未出现）。要改这 8 秒需要动内核驱动。
+
+`scripts/device-test.ps1` 增加「触摸面板已注册为输入设备」检查；Wi-Fi 检查在 UI 自己已开
+WiFi（supplicant 已跑）时改为查 UI 留下的 wlan0/控制 socket 状态（不再起第二个 supplicant）。
+实跑 15 passed, 0 failed。
