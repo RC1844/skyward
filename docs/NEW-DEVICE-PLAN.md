@@ -598,7 +598,7 @@ README 两语言机型表（🚧 → 正式）；平台增强项按 CONTRIBUTING
 
 | 问题 | 影响面 | 修法 | 状态 |
 | --- | --- | --- | --- |
-| [#103](https://github.com/kirklin/skyward/issues/103) 备份 ~80% 报 `ENOKEY`：`/data/extm`（per-boot）未跳过 | **所有小米机型** | `data_skipped = ["extm"]`，建议进共享列表 | **已复现**：22 台全无 |
+| [#103](https://github.com/kirklin/skyward/issues/103) 备份 ~80% 报 `ENOKEY`：`/data/extm`（per-boot）未跳过 | **所有小米机型** | `data_skipped = ["extm"]`，建议进共享列表 | **已修**：`backup.rs` 的共享 `DATA_SKIPPED` 列表加入 `extm`（2026-12-18），各机型配置里的 `data_skipped` 可继续保留 |
 | [#109](https://github.com/kirklin/skyward/issues/109) VINTF 写 `<hal>` 缺 `<version>`，servicemanager 视其不存在 | **全部机型** | `description.rs::offering()` 补 `<version>` | **已复现** |
 | [#70](https://github.com/kirklin/skyward/issues/70) 无 `metadata_encryption=` 时打不开 `/data` | 关闭加密的 ROM | 无标记时跳过 dm-crypt 直接挂裸分区 | 0.5.2 已见裸分区分支，**需复核** |
 | [#108](https://github.com/kirklin/skyward/issues/108) `pKMblob` 送 TEE 只得 `INVALID_KEY_BLOB` | 用 keystore2 容器的设备 | 起 keystore2 走 `IKeystoreService` | 待修 |

@@ -132,7 +132,7 @@ adb shell dmesg | grep -iE 'keymint|gatekeeper|weaver|skyward'
 
 | 症状 | 原因 | 处理 |
 | --- | --- | --- |
-| 备份到 ~80% 报 `ENOKEY (os error 126)` | `/data/extm` 是按启动（per-boot）目录，密钥从不加载 | `[backup].data_skipped = ["extm"]`（issue #103） |
+| 备份到 ~80% 报 `ENOKEY (os error 126)` | `/data/extm` 是按启动（per-boot）目录，密钥从不加载 | `extm` 已进共享跳过列表（2026-12-18 起不需配置；`[backup].data_skipped = ["extm"]` 仍可保留）（issue #103） |
 | 备份一开始就失败，提示未整盘加密 | data 未加密的机型 | 见 issue #70（0.5.2 已有裸分区分支，需复核） |
 | 格式化 data 失败 | `/metadata` 在 recovery 里是只读（部分 MTK） | 暂不可行（`lapis` 实证） |
 | 清除后开机卡 | 清掉了 secure world 需要的目录 | 检查 `[wipe].logs` 是否误伤 |

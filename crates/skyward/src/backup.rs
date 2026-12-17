@@ -85,9 +85,12 @@ const USERS: &str = "user_de";
 /// compiled code and the updates it downloaded; and the second system,
 /// which lies where /metadata keeps it. Internal storage is left out
 /// besides, but for the apps' folders in it.
-const DATA_SKIPPED: [&str; 20] = [
+const DATA_SKIPPED: [&str; 21] = [
     "lost+found",
     "per_boot",
+    // Xiaomi writes /data/extm at each boot as well; an older copy restored
+    // over it is what makes most restores fail with ENOKEY (kirklin/skyward#103).
+    "extm",
     "unencrypted",
     "misc/vold",
     "misc/keystore",
