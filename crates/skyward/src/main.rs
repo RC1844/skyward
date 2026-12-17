@@ -213,6 +213,17 @@ enum Cmd {
     /// changes nothing.
     #[cfg(target_os = "android")]
     Weaver,
+    /// Bring the phone's WLAN up the way the Wi-Fi page does, print how it
+    /// stands for a few seconds, and end. A diagnostic: it needs the device
+    /// configuration that names the WLAN.
+    #[cfg(target_os = "android")]
+    Wlan {
+        #[arg(long, default_value = "/skyward/device.toml")]
+        config: std::path::PathBuf,
+        /// How long to watch after asking the WLAN on, in seconds.
+        #[arg(long, default_value_t = 12)]
+        seconds: u64,
+    },
     /// Open the data partition with the key the phone keeps for it, check
     /// it and mount it writable as the phone does, and open each user's
     /// files that open; the owner's shared storage then shows at /sdcard.
@@ -480,6 +491,34 @@ fn main() -> Result<()> {
                     Err(e) => println!("{}: {e}", path.display()),
                 },
                 Err(e) => println!("{}: {e}", path.display()),
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "android")]
+        Cmd::Wlan { config, seconds } => {
+            let cfg = DeviceConfig::load(&config)?;
+            let w = cfg.wlan.clone().context("the configuration names no WLAN")?;
+            let modules: Vec<std::path::PathBuf> = cfg.modules.sources.iter().map(|s| skyward_modules::source_dir(s)).collect::<Result<Vec<_>>>()?;
+            let libraries = crate::secure::libraries().ok().flatten();
+            let servers = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let worker = wlan::Worker::start(w.clone(), modules, libraries, servers)?;
+            worker.send(wlan::Command::On);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+            let mut last = String::new();
+            while std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let (state, traffic) = worker.told();
+                if let Some(state) = state {
+                    let text = format!("{:?}", state.power);
+                    if text != last {
+                        println!("power: {text}");
+                        last = text;
+                    }
+                    if !state.networks.is_empty() {
+                        println!("networks: {}", state.networks.len());
+                    }
+                }
+                if let Some(t) = traffic { let _ = t; }
             }
             Ok(())
         }

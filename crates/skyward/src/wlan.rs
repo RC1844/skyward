@@ -306,13 +306,15 @@ impl Station {
     fn start(&self) -> Result<Running> {
         bring_up(&self.cfg, &self.modules)?;
         let mut child = start_supplicant(&self.cfg, self.libraries.as_deref())?;
-        let socket = Path::new(HOME).join("sockets").join(&self.cfg.interface);
-        // Where the supplicant listens on an abstract name, the socket is
-        // not a file: connect by name instead of by path.
-        let open = || match &self.cfg.abstract_control {
-            Some(name) => Control::open_abstract(name),
-            None => Control::open(&socket),
+        // With abstract_control set the phone's supplicant takes the socket
+        // made for it at /dev/socket/<name after the colon> as its global
+        // control; otherwise it is a file the supplicant creates for itself
+        // in its own folder under the interface's name.
+        let socket = match &self.cfg.abstract_control {
+            Some(name) => PathBuf::from(format!("/dev/socket/{}", name.rsplit(':').next().unwrap_or(name))),
+            None => Path::new(HOME).join("sockets").join(&self.cfg.interface),
         };
+        let open = || Control::open(&socket);
         let connected = (|| -> Result<(Control, Control)> {
             let control = open()?;
             ensure!(control.ask("PING")?.trim_end() == "PONG", "wpa_supplicant does not answer PING");
@@ -780,8 +782,12 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
         // hands it over; without it the supplicant logs "Failed to open
         // Android control socket" and exits 255. Make the socket here and
         // hand it over the same way, keeping it open across the exec.
-        let control_socket = android_control_socket(name)?;
-        let variable = format!("ANDROID_SOCKET_{}", name.replace(['-', '.'], "_"));
+        // android_get_control_socket takes only the part after the colon:
+        // with `-g@android:wpa_wlan0` it looks for the socket called
+        // `wpa_wlan0`, under ANDROID_SOCKET_wpa_wlan0 and /dev/socket.
+        let socket_name = name.rsplit(':').next().unwrap_or(name);
+        let control_socket = android_control_socket(socket_name)?;
+        let variable = format!("ANDROID_SOCKET_{socket_name}");
         let fd = control_socket.as_raw_fd();
         let fd_value = fd.to_string();
         let libraries = path.join(":");
@@ -850,7 +856,7 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
 /// supplicant's android_get_control_socket() takes the fd from the
 /// environment and uses it as its global control socket.
 fn android_control_socket(name: &str) -> Result<OwnedFd> {
-    let path = format!("/dev/socket/{}", name.replace(':', "_"));
+    let path = format!("/dev/socket/{name}");
     let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error()).context("make the supplicant's control socket");
