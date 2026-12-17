@@ -1113,3 +1113,28 @@ WiFi 起来后（power: On）但扫描列表为空。诊断发现：
 
 镜像 `target/begonia/skyward-begonia-7cac73c-wifi-scan.img`
 SHA-256 7206c0a8eac02dcdddecb04d22ce640d0cde81030fa9cb4d6e223949c0099798。
+
+### 12.17 MTP：同时提供内部存储与 SD 卡（2026-12-17）
+
+用户反馈：MTP 只有内部存储，解密后还应有 SD 卡；未解密时应只显示 SD 卡。
+
+原因：`skyward-mtp` 的 responder 只支持**一个** storage（`offered: Option<Storage>`，
+固定 `STORAGE_ID`），`ui.rs::offered_top` 也只能返回一个路径，所以解密后只有 `/sdcard`。
+
+改法（提交 a241203）：
+- `Storage` 加 `card: bool`，两个 storage id：`0x00010001`（内部存储）与 `0x00010002`（SD 卡）；
+- `Responder` 持有 `offered: Vec<Storage>` 与 `stores: Vec<Store>`，每个 Store 有独立
+  handle 基数（SD 卡 `0x1000_0000`），对象 handle 不冲突，对象属性里的 STORAGE_ID
+  按所属存储给出；
+- `GET_STORAGE_IDS` 返回全部 storage；`GET_STORAGE_INFO`/`GET_OBJECT_HANDLES` 按 id 找；
+  `object_prop_list` 支持通配符时跨全部 store；
+- `ui.rs`：`offered_tops()` 解密后 → `[/sdcard, /mnt/card]`；未解密 → `[/mnt/card]`；
+  擦除/安装期间撤下全部存储。
+
+真机验证（a241203 镜像，MTP 日志）：
+```
+[ 12.0] mtp: the computer is offered ["/mnt/card"]              ← 未解锁：仅 SD 卡
+[ 35.1] mtp: the computer is offered ["/sdcard", "/mnt/card"]   ← 解锁后：内部存储 + SD 卡
+```
+新增单元测试 `a_card_beside_the_internal_storage_has_its_own_id_and_handles`：
+两个 storage id、各自 handle 不冲突、对象属性 storage id 正确。
