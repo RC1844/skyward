@@ -454,16 +454,22 @@ fn in_place(place: Place, path: &str) -> PathBuf {
 
 /// The program that reads what logd keeps of what programs log.
 const LOGCAT: &str = "/system/bin/logcat";
+/// Where logcat connects to read: the socket the running logd answers on,
+/// whether init's or the recovery's own. Its being there says the log can
+/// be read, which is more than a property of a service init may not run.
+const LOGREADER: &str = "/dev/socket/logdr";
 
 /// The folder of an export that the records the kernel kept across the
 /// last restart go in, each under its own name.
 const KEPT_RECORDS: &str = "pstore";
 
 /// Which of the logs that are not always there the phone has now: the
-/// programs' own while logd runs for logcat to read, and the records the
-/// kernel kept across the last restart.
+/// programs' own while a logd answers the read socket logcat connects to,
+/// and the records the kernel kept across the last restart. The recovery
+/// starts its own logd where the configuration asks for one, and that one
+/// is not a service init knows of: the socket says whether any logd answers.
 fn log_sources() -> Result<LogSources> {
-    let system = skyward_sys::prop("init.svc.logd").as_deref() == Some("running") && Path::new(LOGCAT).exists();
+    let system = Path::new(LOGREADER).exists() && Path::new(LOGCAT).exists();
     Ok(LogSources { system, kept: kept_records()?.len() })
 }
 
@@ -3805,9 +3811,11 @@ mod tests {
     fn on_the_phone_an_export_holds_the_logs_chosen_and_what_is_known_of_the_phone() {
         let into = Path::new(skyward_sys::RUN).join(format!("logs-test-{}", std::process::id()));
         let sources = log_sources().unwrap();
-        assert!(sources.system, "logd runs beside the recovery");
+        assert!(sources.system, "a logd answers the read socket beside the recovery");
         let device = skyward_info::DeviceInfo::of_config(&DeviceConfig::load("/skyward/device.toml").unwrap(), None).report(&skyward_info::reported_props());
-        assert!(device.contains("[init.svc.logd]: [running]"), "the services init runs are told: {device}");
+        // Which services init runs are told; the recovery's own logd is not
+        // one of them on a phone like begonia, whose logd starts here.
+        assert!(device.contains("[init.svc."), "the services init runs are told: {device}");
         assert!(!device.contains(&skyward_sys::prop("ro.serialno").unwrap()), "and nothing that tells this phone from another");
 
         let all = export_logs(&LOGS, &device, &into.join("all"), &TimeZone::UTC).unwrap();

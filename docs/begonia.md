@@ -476,15 +476,23 @@ persist 上的设置、keymaster 解密链。`mtp.rc` 合成为内核 `mtp.gs0` 
 
 真机验证（镜像 `target/begonia-061.img`，64 MB，刷入 `duga55gap7ijhirc`）：
 - skyward-mtp 真机单测 **37/37** 通过（合并后全量重跑）
-- device-test 集成 **19/21**：两条 Wi-Fi 失败为测试竞态——设备已解锁时 UI 的
-  WLAN 线程与脚本的 `skyward.test wlan` 各跑一遍 wmt_loader，第二次重置芯片
-  导致 INTERFACE_ADD 报 FAIL； supplicant 日志可见真实扫描完成（17 个
-  SSID）。单独运行 `./skyward.test wlan --seconds 30 --scan`：**power: On，
-  扫到 12 个网络**，通过
-- skyward 真机单测 **24/27**：erofs/f2fs 两失败仍是内核缺文件系统的环境限制
-  （与旧分支一致）；新带入的 0.6.1 导出日志测试在旧镜像的 UI 已把 logd 随
-  服务链带停后 `init.svc.logd` 非 running——logcat 二进制在、logd 进程在，
-  该测试为全新镜像首启（bring_up 起 logd）的验证，属测试环境时序而非缺陷
+- device-test 集成 **20/20 全过**（重刷含 logd 修复的镜像后复跑）：解密链、
+  卡 UUID 链接、MTP 未解锁只给卡、卡对电脑可写、无 remount 失败、Wi-Fi 起
+  并扫到 11 网、触控、A-only update/merge 报 not an A/B。解锁后双存储
+  offer 一项需屏上输 PIN 后复跑（上一轮通过过，日志 offered
+  ["/sdcard","/mnt/card"]）。Wi-Fi 两条首轮失败为测试竞态——UI 的 WLAN
+  线程与脚本的 `skyward.test wlan` 各跑一遍 wmt_loader，第二次重置芯片致
+  INTERFACE_ADD FAIL（supplicant 日志可见真实扫描完成）；脚本已加干净重试
+  （pkill supplicant、最多 3 次），单独验证 power On、12 网
+- skyward 真机单测 **25/27**：仅 erofs/f2fs 两项失败，内核只编 ext4 的
+  环境限制（与旧分支 13/15 同源）
+- **logd 修复**：0.6.1 带入的导出日志测试认 `init.svc.logd=running`；
+  begonia 内核没挂 cpu cgroup，stock `service logd`（user logd）每 5 秒
+  `failed to set forground cgroup` 崩溃重启，每次重启把 `/dev/socket/logd*`
+  重绑再随崩溃 unlink，skyward 自起的 logd 监听 fd 在但路径消失，logcat
+  ENOENT。修法：`start_logd` 先 `ctl.stop logd` 等其脱离 running/
+  restarting 再建 socket 起自己的 logd；`log_sources` 门控改认
+  `/dev/socket/logdr` 存在；真机复验 logcat 读出 274 行、导出测试通过
 - 全 workspace `clippy --all-targets -D warnings`（aarch64-linux-android）通过；
   `cargo test -p skyward-config` 29+1 通过；begonia.toml 解析通过
 

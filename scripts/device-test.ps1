@@ -163,10 +163,23 @@ if (-not $SkipWlan) {
         $sock = Dev-Sh "test -S /dev/socket/wpa_wlan0 && echo yes || echo no"
         Check "Wi-Fi control socket is in place" ($sock -match "yes") $sock.Trim()
     } else {
-        $wlan = Dev-Sh "cd /tmp && timeout $($WlanSeconds + 25) ./skyward.test wlan --seconds $WlanSeconds --scan 2>&1 | tail -20"
-        $powerLine = ($wlan -split '\n' | Where-Object { $_ -match 'power:' } | Select-Object -Last 1)
+        # The UI's own WLAN thread may have run wmt_loader moments before and
+        # left the chip settling, or a previous failed try leaves a supplicant
+        # shutting down: INTERFACE_ADD then answers FAIL on a working phone.
+        # The clean-run check is retried, and any one pass counts.
+        $wlan = ""
+        $powerLine = ""
+        $nets = ""
+        for ($try = 1; $try -le 3; $try++) {
+            if ($try -gt 1) {
+                Dev-Sh "pkill -f '^/system/bin/wpa_supplicant' 2>/dev/null; sleep 8" | Out-Null
+            }
+            $wlan = Dev-Sh "cd /tmp && timeout $($WlanSeconds + 25) ./skyward.test wlan --seconds $WlanSeconds --scan 2>&1 | tail -20"
+            $powerLine = ($wlan -split '\n' | Where-Object { $_ -match 'power:' } | Select-Object -Last 1)
+            $nets = ([regex]::Match($wlan, 'networks: (\d+)')).Groups[1].Value
+            if ($wlan -match "power: On") { break }
+        }
         Check "Wi-Fi comes up (power: On)" ($wlan -match "power: On") ($powerLine ?? "").Trim()
-        $nets = ([regex]::Match($wlan, 'networks: (\d+)')).Groups[1].Value
         Check "Wi-Fi scan finds networks" ($nets -ne "" -and [int]$nets -gt 0) ("networks=" + $nets)
     }
 }

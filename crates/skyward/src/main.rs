@@ -879,6 +879,25 @@ fn start_logd(logd: &skyward_config::Logd) -> Result<()> {
     // users do not carry, and hands it the three sockets it takes its
     // messages on: the log is started here, with the sockets made as init
     // makes them and handed over the same way.
+    // init runs a logd of the phone's own when its services class starts.
+    // A kernel without the cpu cgroup the service asks its scheduling for
+    // stops it as fast as it comes up, and init restarts it every few
+    // seconds: each start binds the log's three sockets over whichever are
+    // there, so a logd this side started loses the paths programs read it
+    // through. Stop the phone's service first, and wait for the last start
+    // of it to be gone, before making the sockets and starting this side's.
+    let _ = skyward_sys::set_prop("ctl.stop", "logd");
+    let resting = std::time::Instant::now();
+    loop {
+        let state = skyward_sys::prop("init.svc.logd");
+        if !matches!(state.as_deref(), Some("running") | Some("restarting") | Some("stopping")) {
+            break;
+        }
+        if resting.elapsed() > LOGD_READY {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     std::fs::create_dir_all("/dev/socket").with_context(|| "make /dev/socket")?;
     if !Path::new("/dev/event-log-tags").exists() {
         std::fs::write("/dev/event-log-tags", "# content owned by logd\n").with_context(|| "make /dev/event-log-tags")?;
