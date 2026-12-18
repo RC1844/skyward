@@ -411,3 +411,20 @@ WiFi（supplicant 已跑）时改为查 UI 留下的 wlan0/控制 socket 状态�
    且其页面逻辑是纯 UI（app 层已有单测覆盖），真机点按需人工。
 
 所以本机能自动化的部分已进 device-test（19 项），完整 OTA 安装无法在此机复现。
+
+### 真机跑 Rust 单测（2026-12-18）
+
+本机 Windows 跑不了 host `cargo test`（crates 是 Unix-only，windows-msvc 缺 `std::os::unix`）；
+但 Android 目标能把测试二进制编译出来并推到手机执行：
+
+```
+cargo test --target aarch64-linux-android -p skyward --no-run
+# 把 target/aarch64-linux-android/debug/build/skyward/*/out/skyward-<hash> push 到 /tmp/skyward-tests
+adb shell /tmp/skyward-tests
+```
+
+真机实跑 15 项：**13 passed, 2 failed**。失败的两项均因手机内核只编了 ext4
+（`/proc/filesystems` 无 erofs/f2fs），测试里的 loop 设备挂 erofs/f2fs 报
+`No such device (os error 19)`——属测试环境限制，非代码缺陷；CI 的 Ubuntu 内核
+支持这些文件系统。备份相关的 3 项（`backup::tests::*`，含 extm 跳过之后的布局）
+在真机全部通过。
