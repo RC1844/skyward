@@ -169,6 +169,14 @@ Check "the touch panel is registered as an input device" ([int]($touch.Trim() | 
 $noPanel = Dev-Sh "grep -c 'no touch panel came up' /skyward/run/recovery.log"
 Check "the UI found the touch panel (no keys-only fallback)" ([int]($noPanel.Trim() | Select-Object -First 1) -eq 0) ("no-panel lines=" + ($noPanel.Trim() -replace '\s+',' '))
 
+# --- 10. Update/merge say no A/B device on this A-only phone, not crash ------
+# begonia has no slots, so the update page's merge path cannot be driven; the
+# CLI reads the same state and must say so plainly rather than ending the UI.
+$upd = Dev-Sh "cd /tmp && ./skyward.test update 2>&1 | head -1"
+Check "update says no A/B device on A-only (no crash)" ($upd -match "not an A/B device") $upd.Trim()
+$mrg = Dev-Sh "cd /tmp && ./skyward.test merge 2>&1 | head -1"
+Check "merge says no A/B device on A-only (no crash)" ($mrg -match "not an A/B device") $mrg.Trim()
+
 Write-Host ""
 Write-Host ("{0} passed, {1} failed" -f $script:pass, $script:fail) -ForegroundColor ($(if ($script:fail -eq 0) { "Green" } else { "Red" }))
 if ($script:fail -gt 0) {

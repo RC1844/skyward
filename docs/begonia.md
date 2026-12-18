@@ -369,11 +369,11 @@ pwsh scripts/device-test.ps1 -Adb <adb.exe> -Credential 1234
 pwsh scripts/device-test.ps1 -SkipWlan          # 跳过 Wi-Fi（省时间）
 ```
 
-覆盖 17 项：recovery 服务在跑、内核匹配（gf5482f5）、内核 keyring 里三把 fscrypt 钥、
+覆盖 19 项：recovery 服务在跑、内核匹配（gf5482f5）、内核 keyring 里三把 fscrypt 钥、
 DE 用户目录明文包名、/data 顶层 DE 目录、CE 凭据解锁（"every user's own files can be read"）、
 /storage/emulated/0 → /sdcard、/storage/self/primary → /storage/emulated/0、
 SD 卡 vfat UUID 链接（/storage/829D-18FC → /mnt/card）、MTP 同时提供 /sdcard 与 /mnt/card、
-日志无 recovery failed、MTP 未解锁时只提供卡、Wi-Fi 起/已开、扫描到网络、触摸面板已注册且 UI 找到面板。
+日志无 recovery failed、MTP 未解锁时只提供卡、Wi-Fi 起/已开、扫描到网络、触摸面板已注册且 UI 找到面板、update/merge 在 A-only 上报 not an A/B device 而不崩溃。
 
 本机实跑：**14 passed, 0 failed**（`-SkipWlan` 时 12 项）。
 
@@ -394,3 +394,20 @@ SD 卡 vfat UUID 链接（/storage/829D-18FC → /mnt/card）、MTP 同时提供
 `scripts/device-test.ps1` 增加「触摸面板已注册为输入设备」检查；Wi-Fi 检查在 UI 自己已开
 WiFi（supplicant 已跑）时改为查 UI 留下的 wlan0/控制 socket 状态（不再起第二个 supplicant）。
 实跑 15 passed, 0 failed。
+
+### 更新页 / OTA 安装的真机验证边界（2026-12-18）
+
+用户问更新页/OTA 安装能否真机验证。结论要分清两条"更新"：
+
+1. **系统 OTA（Screen::Update，snapshot merge）**：begonia 是 A-only，无 A/B 槽位、
+   无 snapshot，主菜单根本不出现这个入口（`fmt::snapshot_note` 返回 None）。
+   `2b43458` 对 `Effect::ReadUpdate`/`Merge` 的修复是防御性的——防止代码路径被意外
+   触发时 UI 退出，在这台机上没有端到端入口可点。可验证的是：CLI `skyward update` /
+   `skyward merge` 都明确回答 `not an A/B device` 而非崩溃（device-test 第 10 组，已过）。
+   手机上也没有 OTA 包（只有 Magisk zip），无法构造一次真实 merge。
+
+2. **Skyward 在线更新（Screen::SkywardUpdate）**：需要 `wlan && recovery_partitions`，
+   会联网查 GitHub release 并写入 recovery 分区——有副作用，不能自动化跑；
+   且其页面逻辑是纯 UI（app 层已有单测覆盖），真机点按需人工。
+
+所以本机能自动化的部分已进 device-test（19 项），完整 OTA 安装无法在此机复现。
