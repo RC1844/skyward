@@ -476,14 +476,17 @@ persist 上的设置、keymaster 解密链。`mtp.rc` 合成为内核 `mtp.gs0` 
 
 真机验证（镜像 `target/begonia-061.img`，64 MB，刷入 `duga55gap7ijhirc`）：
 - skyward-mtp 真机单测 **37/37** 通过（合并后全量重跑）
-- device-test 集成 **20/20 全过**（重刷含 logd 修复的镜像后复跑）：解密链、
-  卡 UUID 链接、MTP 未解锁只给卡、卡对电脑可写、无 remount 失败、Wi-Fi 起
-  并扫到 11 网、触控、A-only update/merge 报 not an A/B。解锁后双存储
-  offer 一项需屏上输 PIN 后复跑（上一轮通过过，日志 offered
-  ["/sdcard","/mnt/card"]）。Wi-Fi 两条首轮失败为测试竞态——UI 的 WLAN
-  线程与脚本的 `skyward.test wlan` 各跑一遍 wmt_loader，第二次重置芯片致
-  INTERFACE_ADD FAIL（supplicant 日志可见真实扫描完成）；脚本已加干净重试
-  （pkill supplicant、最多 3 次），单独验证 power On、12 网
+- device-test 集成 **21/21 全过**（含 logd/WLAN 修复的镜像，屏上 PIN 以
+  sendevent 注入 NVT 面板自动完成）：解密链、卡 UUID 链接、MTP 锁屏只给卡、
+  **解锁后同给 /sdcard+/mnt/card**、卡可写、无 remount 失败、Wi-Fi 起并
+  扫到 11 网、触控、A-only update/merge 报 not an A/B。屏上注入法：按
+  widgets.rs 键盘布局算出圆键中心（1080×2340、density 440，键径 76dp、
+  横距 30dp、纵距 18dp、底对齐），对 event2 依次
+  `sendevent 3 47/57 slot → 3 53/54 x/y → 1 330 1 → SYN → 抬起`。
+  注：上一轮 20/20 时该项为 NOTE（锁屏），本轮注入后补齐。Wi-Fi 两条首轮
+  失败为测试竞态——UI 的 WLAN 线程与脚本的 `skyward.test wlan` 各跑一遍
+  wmt_loader，第二次重置芯片致 INTERFACE_ADD FAIL（supplicant 日志可见真实
+  扫描完成）；脚本已加干净重试（pkill supplicant、最多 3 次）
 - skyward 真机单测 **25/27**：仅 erofs/f2fs 两项失败，内核只编 ext4 的
   环境限制（与旧分支 13/15 同源）
 - **logd 修复**：0.6.1 带入的导出日志测试认 `init.svc.logd=running`；

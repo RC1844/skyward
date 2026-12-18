@@ -14,6 +14,7 @@ param(
     [string]$Adb = "adb",
     [string]$Credential = "1234",
     [switch]$SkipWlan,
+    [switch]$AutoUnlock,
     [int]$WlanSeconds = 35
 )
 
@@ -127,8 +128,32 @@ $offeredLocked = Dev-Sh "grep -E 'mtp: the computer is offered' /skyward/run/rec
 Check "MTP offered only the card while data was locked" ($offeredLocked -match '/mnt/card' -and $offeredLocked -notmatch '/sdcard') $offeredLocked.Trim()
 # The MTP service follows the pages' own state: only the PIN on the phone's
 # screen (not this script's CLI unlock) tells it the owner's files are open.
-# Right after a reboot the phone is still on the lock screen, so check this
-# only once the pages have been unlocked by hand.
+# -AutoUnlock types it on the panel itself: the keypad of widgets.rs is four
+# rows of three round keys, 76 dp wide with 30/18 dp gaps, bottom-aligned on
+# the screen the configuration gives (begonia: 1080x2340 at 440 dpi, so 1 dp
+# = 2.75 px), and the panel answers /dev/input/event2 in screen pixels.
+if ($AutoUnlock -and [int]((Dev-Sh "grep -c 'characters entered' /skyward/run/recovery.log").Trim() -split '\s+')[0] -eq 0) {
+    # Centres read off the live page (2026-12-19, the PIN typed and the
+    # storage offered after): rows 1..9 step 94 dp (258 px) apart from
+    # y=1389, the last row holds erase, 0 and confirm at y=2163.
+    $keys = @{
+        '1' = @(249, 1389); '2' = @(540, 1389); '3' = @(832, 1389)
+        '4' = @(249, 1647); '5' = @(540, 1647); '6' = @(832, 1647)
+        '7' = @(249, 1905); '8' = @(540, 1905); '9' = @(832, 1905)
+        '0' = @(540, 2163)
+    }
+    # The panel sleeps: one touch wakes it first. Then each digit, then the
+    # confirm word, centred on the last row's right key.
+    $lines = @('ev=/dev/input/event2',
+        'tap() { sendevent $ev 3 47 0; sendevent $ev 3 57 0; sendevent $ev 3 53 $1; sendevent $ev 3 54 $2; sendevent $ev 1 330 1; sendevent $ev 0 0 0; sleep 0.12; sendevent $ev 3 57 4294967295; sendevent $ev 1 330 0; sendevent $ev 0 0 0; }',
+        'tap 540 1300; sleep 1')
+    foreach ($ch in $Credential.ToCharArray()) {
+        $xy = $keys[[string]$ch]
+        if ($xy) { $lines += "tap $($xy[0]) $($xy[1]); sleep 0.3" }
+    }
+    $lines += 'sleep 0.5; tap 832 2163; sleep 8'
+    & $script:Adb shell ($lines -join "`n") | Out-Null
+}
 $uiUnlocked = Dev-Sh "grep -c 'characters entered' /skyward/run/recovery.log"
 if ([int]($uiUnlocked.Trim() | Select-Object -First 1) -gt 0) {
     $offered = Dev-Sh "grep -E 'mtp: the computer is offered' /skyward/run/recovery.log | tail -1"
