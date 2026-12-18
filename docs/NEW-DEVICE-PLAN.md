@@ -646,3 +646,22 @@ README 两语言机型表（🚧 → 正式）；平台增强项按 CONTRIBUTING
 - 上游缺口修复 PR（按 7 节优先级）
 - 社区事实核对清单
 - 若公开分叉：`skyward-dada` 四件套（配置 + 镜像 + 脚本 + 回滚包）
+
+### begonia（2026-12-18）对 §7 上游缺口的适用性复核
+
+真机逐项核对，以下缺口对 begonia 不适用（不是待办）：
+
+- **#70 无 `metadata_encryption=` 打不开 /data**：begonia 的 fstab 只有
+  `fileencryption=aes-256-xts:aes-256-cts:v1`，无 `metadata_encryption=` / `keydirectory=`，
+  本来就不走 metadata dm-crypt。0.5.2 的裸分区分支已通，DE/CE 全链真机验证。
+- **#108 `pKMblob` keystore2 INVALID_KEY_BLOB**：begonia 是 keystore1 + Keymaster 4.0，
+  PIN 1234 全链已通，不送 keystore2 容器，不受影响。
+- **#109 `libbinder.so` system 副本 RECO→SIGABRT**：begonia 的 /system/lib64 与
+  /vendor/lib64 均无 libbinder.so，不存在该副本场景。
+- **#109 元数据加密判定 keydirectory+latemount**：begonia 无 metadata 加密。
+- **#109 `keys.rs` 三件套 / `relabel.rs` 缺 odm 报错**：begonia 无 odm 分区；
+  `relabel.rs::rule_files` 先查 `bases` 是否含该分区，odm 不在其中即跳过，不会报错。
+  解密与 relabel 真机均正常。
+
+真正修过的两条（#103 extm、#109 VINTF `<version>`）见上表状态列与提交
+`5ccdcac`、`24324b0`。
