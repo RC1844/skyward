@@ -456,3 +456,10 @@ adb shell /tmp/skyward-tests
 - begonia 真机：device-test 19/19、device-unit-test 13/15（2 环境限制）
 
 结论：**原始逻辑未被破坏，其他机型适配仍可用**。唯一需要在有 A/B 槽位的机型上补做的验证是 `<version>` 描述对 servicemanager 的实际接受（begonia 无 AIDL servicemanager 无法观察），但这是上游官方修法且有单测覆盖。
+
+#### OTA 包排查补记（2026-12-18 续）
+
+复查 `target/skyward-begonia-V12.5.6.0.RGGCNXM.zip`（48 MB）是否为可用于安装验证的
+MIUI OTA：解包后只有单个 `skyward-begonia.img`，即本仓打包的 recovery 镜像的重命名
+归档，并非 OTA payload。故"完整 OTA 安装无法在此机复现"的结论不变：无 OTA 包 +
+A-only 无槽位。
