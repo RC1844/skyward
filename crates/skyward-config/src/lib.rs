@@ -82,6 +82,11 @@ pub struct DeviceConfig {
     /// The phone's WLAN, on phones whose driver the recovery brings up.
     #[serde(default)]
     pub wlan: Option<Wlan>,
+    /// Where the recovery keeps what it must remember between starts, on a
+    /// phone whose metadata partition can hold nothing. Additive: phones
+    /// whose metadata partition works keep the default and need no table.
+    #[serde(default)]
+    pub settings: Option<SettingsFolder>,
     /// Where the phone maker answers which system is the newest, on phones
     /// whose server the recovery knows.
     #[serde(default)]
@@ -134,6 +139,32 @@ pub struct Wlan {
     /// The page the stock system asks over plain HTTP to tell whether a
     /// network reaches the internet, which answers 204 with nothing.
     pub probe: String,
+    /// Programs run to bring the chip up before its netdev appears, the way
+    /// the phone's own init runs them. MediaTek chips need this to download
+    /// firmware and load NVRAM before the driver makes its interface.
+    #[serde(default)]
+    pub setup: Vec<Setup>,
+    /// The global control socket the supplicant listens on in the abstract
+    /// namespace (`-g@android:wpa_wlan0` on Android). Where set, the
+    /// supplicant starts in that mode instead of with a socket file.
+    #[serde(default)]
+    pub abstract_control: Option<String>,
+}
+
+/// A program run to bring a wireless chip up before its driver makes the
+/// network interface, as init runs it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Setup {
+    pub path: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Run to its end and wait before the next step.
+    #[serde(default)]
+    pub oneshot: bool,
+    /// A property whose non-empty value says the step is done; the loader
+    /// waits on this rather than only the exit. Given as `vendor.x.y`.
+    #[serde(default)]
+    pub ready_property: Option<String>,
 }
 
 /// A value written to a file, such as a switch in sysfs.
@@ -232,8 +263,10 @@ pub struct Haptics {
     #[serde(default)]
     pub click: Option<i16>,
     /// The file the driver says the motor's resonant frequency in, in
-    /// tenths of a hertz whatever its label.
-    pub resonance: String,
+    /// tenths of a hertz whatever its label. Optional: a motor the leds
+    /// class exposes is driven through `sysfs` instead.
+    #[serde(default)]
+    pub resonance: Option<String>,
     pub strength: Strength,
     /// Whether the strength goes into the samples made, each made that
     /// share of itself and played at the driver's full magnitude, on
@@ -241,6 +274,12 @@ pub struct Haptics {
     /// magnitude between none and the full one it is given.
     #[serde(default)]
     pub scale_samples: bool,
+    /// The leds-class vibrator directory, on phones whose motor has no
+    /// force-feedback device: its brightness and `activate` make a pulse
+    /// without a waveform or a resonant frequency. Additive; phones with
+    /// `resonance` do not name it.
+    #[serde(default)]
+    pub sysfs: Option<String>,
 }
 
 /// How strongly the click plays, each as a share of the most its waveform
@@ -289,6 +328,15 @@ pub struct Names {
     pub hans: String,
     pub hant: String,
     pub en: String,
+}
+
+/// Where the recovery keeps what it must remember between starts, on a
+/// phone whose metadata partition can hold nothing: a folder on a partition
+/// the phone itself keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SettingsFolder {
+    /// The folder, at the top of the phone's own filesystem.
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -574,8 +622,18 @@ impl DeviceConfig {
             ensure!(plain && !folder.is_empty(), "[backup] data_skipped: {folder} is not a path from the top of {DATA}");
         }
         if let Some(haptics) = &cfg.haptics {
-            let file = &haptics.resonance;
-            ensure!(from_the_top(Path::new(file)), "[haptics] resonance: {file} is not an absolute path");
+            if let Some(file) = &haptics.resonance {
+                ensure!(from_the_top(Path::new(file)), "[haptics] resonance: {file} is not an absolute path");
+            }
+            // A motor is played either from its resonant frequency or
+            // through the leds sysfs directory; one of the two must name it.
+            ensure!(
+                haptics.resonance.is_some() || haptics.sysfs.is_some(),
+                "[haptics] names neither resonance nor sysfs, so there is no motor to play"
+            );
+            if let Some(dir) = &haptics.sysfs {
+                ensure!(from_the_top(Path::new(dir)), "[haptics] sysfs: {dir} is not an absolute path");
+            }
             let Strength { lightest, strongest } = haptics.strength;
             ensure!(
                 0.0 < lightest && lightest < strongest && strongest <= 1.0,
@@ -683,7 +741,7 @@ mod tests {
     fn ishtar_clicks_with_a_waveform_its_driver_keeps() {
         let cfg = DeviceConfig::parse(include_str!("../../../devices/ishtar.toml")).unwrap();
         let haptics = cfg.haptics.expect("the 13 Ultra has a motor");
-        assert_eq!((haptics.click, haptics.resonance.as_str()), (Some(0), "/sys/class/qcom-haptics/lra_frequency_hz"));
+        assert_eq!((haptics.click, haptics.resonance.as_deref()), (Some(0), Some("/sys/class/qcom-haptics/lra_frequency_hz")));
         assert_eq!(haptics.strength, Strength { lightest: 0.5, strongest: 1.0 });
         assert!(!haptics.scale_samples, "its strength is the magnitude its driver is given");
     }
@@ -692,7 +750,7 @@ mod tests {
     fn socrates_clicks_with_samples_made_as_strong_as_the_slider_says() {
         let cfg = DeviceConfig::parse(include_str!("../../../devices/socrates.toml")).unwrap();
         let haptics = cfg.haptics.expect("the K60 Pro has a motor");
-        assert_eq!((haptics.click, haptics.resonance.as_str()), (None, "/sys/class/qcom-haptics/lra_frequency_hz"));
+        assert_eq!((haptics.click, haptics.resonance.as_deref()), (None, Some("/sys/class/qcom-haptics/lra_frequency_hz")));
         assert_eq!(haptics.strength, Strength { lightest: 0.15, strongest: 1.0 });
         assert!(haptics.scale_samples, "its driver plays samples at two strengths alone");
     }
@@ -786,7 +844,7 @@ mod tests {
         assert_eq!(post_boot.args, ["/vendor/bin/init.kernel.post_boot.sh"]);
         assert_eq!(post_boot.libraries, ["/system/lib64", "/vendor/lib64"], "it loads the recovery's own libraries first");
         let haptics = cfg.haptics.expect("the 17 Ultra has a motor");
-        assert_eq!((haptics.click, haptics.resonance.as_str()), (None, "/sys/class/qcom-haptics/lra_frequency_hz"), "its click is made");
+        assert_eq!((haptics.click, haptics.resonance.as_deref()), (None, Some("/sys/class/qcom-haptics/lra_frequency_hz")), "its click is made");
         assert_eq!(haptics.strength, Strength { lightest: 0.25, strongest: 0.75 }, "past three quarters the motor rattles");
         assert_eq!(cfg.backup.efs, ["modemst1", "modemst2", "fsg", "fsc", "persist"]);
         assert!(cfg.backup.data_skipped.contains(&"vendor/goodix".to_string()));

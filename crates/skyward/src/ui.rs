@@ -2954,18 +2954,30 @@ impl Pages<'_> {
             }
             Effect::StopBackup => self.backuper.as_ref().context("there is no backup or restore to stop")?.stop(),
             Effect::ReadUpdate => {
-                let slot = self.info.slot.context("only an A/B phone has an update to merge")?;
-                // A merge followed tells where it stands itself.
-                if self.merger.is_none() {
-                    self.app.set_update(skyward_vab::standing(slot)?);
+                // A phone with no slot, like an A-only one, has no other
+                // slot an update could merge into: show that rather than
+                // ending the whole UI because the page was asked.
+                match self.info.slot {
+                    Some(slot) => {
+                        // A merge followed tells where it stands itself.
+                        if self.merger.is_none() {
+                            self.app.set_update(skyward_vab::standing(slot)?);
+                        }
+                        // An update in the other slot starts with that slot,
+                        // which a system's updater may not have set yet.
+                        self.app.set_boot_slots(read_slots());
+                    }
+                    None => self.app.set_update(skyward_vab::Standing::None),
                 }
-                // An update in the other slot starts with that slot,
-                // which a system's updater may not have set yet.
-                self.app.set_boot_slots(read_slots());
             }
             Effect::Merge => {
+                let Some(slot) = self.info.slot else {
+                    // No slot to merge into: say so on the page instead of
+                    // ending the UI (an A-only phone reaches here).
+                    let _ = skyward_sys::kmsg("no slot to merge an update into on this phone");
+                    return Ok(Vec::new());
+                };
                 ensure!(self.merger.is_none(), "the update is being merged already");
-                let slot = self.info.slot.context("only an A/B phone merges an update")?;
                 skyward_sys::kmsg("merging the update, as the update page asked")?;
                 self.merger = Some(merge::Merger::start(slot, true)?);
             }

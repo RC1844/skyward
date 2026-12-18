@@ -163,15 +163,57 @@ pub fn reach_unmounted(keys: Option<&KeyMint>) -> Result<Reached> {
 /// Show the owner's shared storage at /sdcard; shown already, it stays.
 fn show_owner_storage() -> Result<()> {
     let at = Path::new(SDCARD);
-    if mount::is_mount_point(at)? {
-        return Ok(());
+    // A link naming the card in the slot is taken away first: this name is
+    // the installed system's own storage, not the card's.
+    if std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        std::fs::remove_file(at).with_context(|| format!("take away the link {SDCARD}"))?;
     }
-    mount::bind(&Path::new(SHARED_STORAGE).join(OWNER.to_string()), at)
+    if !mount::is_mount_point(at)? {
+        if std::fs::symlink_metadata(at).is_err() {
+            std::fs::create_dir(at).with_context(|| format!("make {SDCARD}"))?;
+        }
+        mount::bind(&Path::new(SHARED_STORAGE).join(OWNER.to_string()), at)?;
+    }
+    link_storage_names(at)
+}
+
+/// Where Android names the internal shared storage: /storage/emulated/0
+/// and /storage/self/primary, links to the /sdcard mount. Additive and
+/// best-effort: a name already taken by something else is left alone.
+fn link_storage_names(at: &Path) -> Result<()> {
+    let emulated = Path::new("/storage/emulated/0");
+    let primary = Path::new("/storage/self/primary");
+    for (link, target) in [(emulated, at), (primary, emulated)] {
+        let parent = link.parent().expect("a link has a parent");
+        if std::fs::create_dir_all(parent).is_err() {
+            continue;
+        }
+        match std::fs::symlink_metadata(link) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if std::fs::read_link(link).is_ok_and(|was| was == target) {
+                    continue;
+                }
+                let _ = std::fs::remove_file(link);
+            }
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => continue,
+        }
+        let _ = std::os::unix::fs::symlink(target, link);
+    }
+    Ok(())
 }
 
 /// Close what opening the partition opened, where the recovery opened it:
 /// /sdcard, the partition's mount, and the device it is read through.
 pub fn close() -> Result<()> {
+    // Take away only the links this module makes, and leave one that points
+    // somewhere else to whoever made it.
+    for (link, target) in [("/storage/self/primary", Path::new("/storage/emulated/0")), ("/storage/emulated/0", Path::new(SDCARD))] {
+        if std::fs::read_link(Path::new(link)).is_ok_and(|was| was == target) {
+            let _ = std::fs::remove_file(link);
+        }
+    }
     for at in [SDCARD, MOUNT] {
         if mount::is_mount_point(Path::new(at))? {
             mount::umount(Path::new(at))?;

@@ -55,6 +55,10 @@ pub struct Store {
     /// The top folder's own entries.
     root: Folder,
     next: u32,
+    /// Where the handles of this storage start: with more than one storage
+    /// offered, each must stay apart from the others, and a handle names
+    /// its storage by falling in the store that holds it.
+    base: u32,
     watch: Watch,
     /// Changes found while reading folders again, told with the next ones.
     found: Vec<Change>,
@@ -62,7 +66,18 @@ pub struct Store {
 
 impl Store {
     pub fn new(top: PathBuf) -> io::Result<Store> {
-        Ok(Store { top, entries: HashMap::new(), root: Folder::default(), next: 1, watch: Watch::new()?, found: Vec::new() })
+        Self::with_base(top, 0)
+    }
+
+    /// A store whose handles begin at `base`, so two stores in one session
+    /// do not give the same handle to two objects.
+    pub fn with_base(top: PathBuf, base: u32) -> io::Result<Store> {
+        Ok(Store { top, entries: HashMap::new(), root: Folder::default(), next: 1, base, watch: Watch::new()?, found: Vec::new() })
+    }
+
+    /// The base this store's handles begin at.
+    pub fn base(&self) -> u32 {
+        self.base
     }
 
     pub fn top(&self) -> &Path {
@@ -193,7 +208,7 @@ impl Store {
         if let Some(old) = self.child(folder, &name) {
             self.remove(old);
         }
-        let h = self.next;
+        let h = self.base + self.next;
         self.next = self.next.checked_add(1).expect("a session names fewer than four billion entries");
         self.folder_mut(folder).expect("entries go into a known folder").entries.insert(name.clone(), h);
         self.entries.insert(h, Entry { parent: folder, name, folder: is_folder.then(Folder::default) });

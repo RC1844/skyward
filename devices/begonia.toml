@@ -1,0 +1,221 @@
+[device]
+codename = "begonia"
+brand = "Redmi"
+model = "Redmi Note 8 Pro"
+# One copy of every partition and no boot control HAL: the phone is not an
+# A/B phone, and the slot pages have nothing to act on.
+ab = false
+soc = { hans = "联发科 Helio G90T", hant = "聯發科 Helio G90T", en = "MediaTek Helio G90T" }
+# MIUI writes its own version here, V12.5.6.0.RGGCNXM on the build this
+# configuration was written on.
+os_version_prop = "ro.build.version.incremental"
+
+[display]
+# The panel's own mode, 1080 by 2340, at the density the installed system
+# reports as ro.sf.lcd_density.
+width = 1080
+height = 2340
+density = 440
+diagonal = 6.53
+
+[haptics]
+# The motor is the MT6360's LRA, and the kernel makes a vibrator of it: the
+# brightness of this directory is the strength it is driven at, `activate`
+# starts it, and its `duration`, written only, is how long one pulse is. It
+# makes no force-feedback device, which is why no resonance file is named:
+# nothing reads the motor's frequency because nothing plays samples.
+# The strengths are the shares the slider spans, not yet measured on this
+# motor.
+sysfs = "/sys/class/leds/vibrator"
+strength = { lightest = 0.35, strongest = 1.0 }
+
+[modules]
+# The kernel is 4.14 and not a GKI one: the phone keeps its modules on the
+# vendor partition alone, with no vendor_boot, vendor_dlkm or system_dlkm.
+sources = ["vendor"]
+# The touchscreen is MediaTek's own driver, built into the kernel: it makes
+# /sys/class/input/event2, NVTCapacitiveTouchScreen, before any module of
+# the vendor partition is loaded, and reads the panel directly. The phone
+# runs no touch processing beside it, so no service is named here either.
+load = []
+
+[partitions]
+# The phone has no super: its partitions are its own, and the table it mounts
+# them by is /vendor/etc/fstab.mt6785. The system partition is mounted beside
+# the recovery, at /mnt/system, because /system holds the recovery itself; its
+# build.prop is where the recovery reads which build the installed system is.
+# The vendor partition holds the programs that use the phone's keys and the
+# libraries the trusted applications' runtime loads, and the persist partition
+# holds what the secure world keeps of itself, at the mount point the table
+# gives it.
+mounted = ["system", "vendor", "persist"]
+
+# The update server the stock updater of the Chinese system asks.
+[update]
+server = "https://update.miui.com/updates/miotaV3.php"
+
+# The partitions a backup of the baseband and EFS takes, by the names the
+# phone's own partition table gives them. The identity ones carry the IMEI,
+# the baseband's calibration, the sensors' and the secure world's own
+# settings; losing any of them takes the phone's identity with no way back.
+# The firmware ones are what a restore writes to bring a phone back after a
+# bad flash. What is left out on purpose is the preloader, which the phone
+# keeps in a copy for each kind of storage it may be built on
+# (preloader_emmc_a, preloader_ufs_b, …) and writing one onto a phone built
+# on the other kind is what no recovery can undo, and efuse for the same
+# reason.
+#
+# Sources: the partition table of this phone (by-name), the recovery table
+# of the same build, and the backup flags of the community TWRP tree for
+# begonia (RC1844's twrp_redmi_begonia).
+[backup]
+efs = [
+    # Identity and calibration only: the radio's own data, where the IMEI
+    # and the modem's calibration live, and the partition the sensors, the
+    # Wi-Fi and the Bluetooth chips keep theirs in. The bootloaders, the
+    # trusted applications' images, the modem image, the coprocessors and
+    # the device tree are firmware: a stock package has them, and they are
+    # not a backup's to keep.
+    "nvram",
+    "nvdata",
+    "nvcfg",
+    "persist",
+]
+# What of the data partition a backup leaves out because the secure world
+# keeps it in step with itself, or because it is made again at each boot.
+# `extm` is the one every Xiaomi phone needs left out: it is written at
+# each boot, and an older copy restored over it is what makes most restores
+# fail with ENOKEY (kirklin/skyward#103). Microtrust's TEE keeps its trusted
+# applications' data and the fingerprint templates under /data/vendor/thh
+# and its key provisioning beside it, and the fingerprint service its own
+# folder at the top. None of these has been read back on this phone yet: it
+# waits for the data partition to be opened, which decryption does.
+data_skipped = ["extm", "vendor/thh", "vendor/key_provisioning", "vendor/fpdata", "mofp"]
+
+# The nodes the phone's secure world is reached through are made by the
+# kernel as root's alone; the phone's own init gives them to the accounts
+# its hardware services run as, and the [[owners]] table below does the
+# same here. The programs that use the phone's keys are started as the
+# installed system's own init scripts say, which the recovery reads off the
+# partitions it mounts; naming them here again would have it start them
+# twice.
+#
+# The WLAN is MediaTek's own stack: its driver lives in vendor modules and
+# its wpa_supplicant in /vendor/bin/hw. The modules are built for the phone's
+# current kernel (gf5482f58...), so the recovery image is built on that same
+# kernel; see [wlan] below and the --kernel option of skyward-pack recovery.
+#
+# There is no [touch] table: the panel reports positions directly, and
+# nothing turns raw frames into touches on this phone.
+#
+# There is no [stock] table on purpose. Skyward takes the recovery
+# partition out of a build's payload-based full update package, and MIUI 11
+# and 12 packages for this phone are block-based zips that hold no recovery
+# image at all. The stock recovery this image is built on is given to the
+# packer as a file instead:
+#
+#   skyward-pack recovery --stock <stock recovery.img> ...
+#
+# The one used here is the stock recovery of V12.5.6.0.RGGCNXM (Android 11,
+# RP1A.200720.011): a header version 2, 2048-byte pages, a gzip ramdisk of
+# 898 entries, a recovery dtbo of 88,269 bytes and a device tree of 165,266,
+# and a signed AVB footer of its own.
+#
+#   SHA-256 822b64fa7dd66f56f0e814fce499e52b61f9e7af69563620ffb81b35ed058bc4
+
+[wlan]
+# MediaTek's driver: wmt_drv is the bus, the rest hang off it (the phone's
+# own /proc/modules shows wlan_drv_gen4m using wmt_chrdev_wifi, bt_drv and
+# gps_drv, which in turn use wmt_drv). The loader takes them in dependency
+# order. They are built for the phone's current kernel, which the recovery
+# image is built on with skyward-pack recovery --kernel.
+modules = ["wmt_drv", "wmt_chrdev_wifi", "bt_drv", "gps_drv", "fmradio_drv", "wlan_drv_gen4m"]
+interface = "wlan0"
+writes = [{ path = "/dev/wmtWifi", value = "1" }]
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+# This phone's supplicant is started by Android with
+#   -O/data/vendor/wifi/wpa/sockets -g@android:wpa_wlan0
+# i.e. a global control socket in the abstract namespace, not a socket file
+# named in a configuration. Skyward starts it that way and connects by name.
+abstract_control = "android:wpa_wlan0"
+# The supplicant needs the AOSP HIDL library android.hardware.wifi.supplicant@1.0.so,
+# which in this recovery lives under the system partition mounted at /mnt/system
+# (the APEX is not mounted at /apex here). The MediaTek ones are in /vendor/lib64.
+libraries = ["/vendor/lib64", "/mnt/system/system/apex/com.android.vndk.current/lib64", "/apex/com.android.vndk.v30/lib64"]
+# The phone's supplicant registers MediaTek's own HIDL service, which the
+# recovery does not describe; the pages speak to it over its control socket
+# instead, so no service is named here.
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
+# MediaTek's chip needs its own programs before the driver will make wlan0,
+# as the phone's init_connectivity.rc runs them: wmt_loader downloads the
+# firmware and sets vendor.connsys.driver.ready=yes; wmt_launcher keeps the
+# chip powered; wlan_assistant loads the WiFi NVRAM from the nvdata partition
+# into /data/vendor/nvramwifi. The final write of "1" to /dev/wmtWifi (below)
+# turns the WiFi function on and the driver then makes wlan0.
+[[wlan.setup]]
+path = "/vendor/bin/wmt_loader"
+oneshot = true
+ready_property = "vendor.connsys.driver.ready"
+
+[[wlan.setup]]
+path = "/vendor/bin/wmt_launcher"
+args = ["-p", "/vendor/firmware/", "-o", "1"]
+oneshot = false
+
+[[wlan.setup]]
+path = "/system/bin/sh"
+args = [
+  "-c",
+  "mkdir -p /mnt/vendor/nvdata; mount -t ext4 -o ro /dev/block/by-name/nvdata /mnt/vendor/nvdata 2>/dev/null; mkdir -p /data/vendor; cp /mnt/vendor/nvdata/APCFG/APRDEB/WIFI /data/vendor/nvramwifi 2>/dev/null; setprop vendor.mtk.nvram.ready yes; /vendor/bin/wlan_assistant >/dev/null 2>&1 &",
+]
+oneshot = true
+
+[settings]
+# The metadata partition holds no filesystem on this phone, and its own
+# builds keep nothing there: what the pages remember between starts is kept
+# where the phone's own recovery keeps its settings, on the persistent
+# partition, which its own table mounts and which outlasts a wipe of the
+# others. The folder is made on the first write.
+path = "/mnt/vendor/persist/skyward"
+# The phone's secure world is reached through these nodes, which the kernel
+# makes root's alone: the hardware services that use the keys run as the
+# accounts the installed system's scripts name, so the nodes are given the
+# account and the mode the phone's own init gives them (vendor/etc/init/
+# microtrust_begonia.rc, `on fs`).
+[[owners]]
+user = "system"
+group = "system"
+mode = 0o660
+paths = ["/dev/teei_client", "/dev/teei_config", "/dev/teei_fp", "/dev/tz_vfs"]
+# The TEE keeps its failure counters in RPMB; its daemon opens this node
+# itself at start. Left root's alone, every gatekeeper call answers -1
+# with "sst write failed" in the TEE log, and the service works again
+# only after a restart with the node handed over.
+[[owners]]
+user = "system"
+group = "system"
+mode = 0o660
+paths = ["/dev/rpmb0"]
+# The gatekeeper service runs as system and opens this one itself: the
+# phone's own init gives it to system:drmrpc, 0666. Left as root's alone,
+# the service answers every check with its general failure.
+[[owners]]
+user = "system"
+group = "drmrpc"
+mode = 0o666
+paths = ["/dev/isee_tee0"]
+# The keymaster service runs as root, and this node is given to
+# system:drmrpc all the same, as the phone's own init does.
+[[owners]]
+user = "system"
+group = "drmrpc"
+mode = 0o600
+paths = ["/dev/ut_keymaster"]
+[logd]
+# The recovery's own logd runs the buffers of the programs this side starts
+# as well as its own, and a program of the phone's says why it stopped only
+# there: the hardware services of the older kind give their reasons to it and
+# nothing else. It asks for a library of the system_ext partition, which a
+# recovery's linker finds in none of its own folders: it is put beside them.
+libraries = ["/mnt/system/system/system_ext/lib64/libaed.so"]

@@ -47,8 +47,14 @@ impl Command {
     /// whole parameters follow it, five at most.
     pub fn read(bytes: &[u8]) -> Option<Command> {
         let header = Header::read(bytes)?;
+        if header.kind != container::COMMAND {
+            return None;
+        }
+        // A transfer may carry the start of the data phase after the command:
+        // the command is its header and the parameters it counts.
+        let bytes = bytes.get(..header.length as usize)?;
         let rest = bytes.len() - HEADER;
-        if header.kind != container::COMMAND || header.length as usize != bytes.len() || !rest.is_multiple_of(4) || rest > 5 * 4 {
+        if !rest.is_multiple_of(4) || rest > 5 * 4 {
             return None;
         }
         let mut r = Reader::new(&bytes[HEADER..]);
@@ -224,6 +230,19 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn a_command_is_read_out_of_a_transfer_that_goes_on_with_its_data() {
+        // One read of the kernel's node can carry a command and the start of
+        // the data it brings: the command is its header and parameters, and
+        // what follows belongs to the data phase.
+        let mut bytes = short(container::COMMAND, crate::codes::op::SEND_OBJECT_INFO, 7, &[1, 2]);
+        bytes.extend_from_slice(&data_header(crate::codes::op::SEND_OBJECT_INFO, 7, 4));
+        bytes.extend_from_slice(b"abcd tapped on");
+        let cmd = Command::read(&bytes).expect("a command and what came after it");
+        let at = HEADER + 4 * cmd.params.len();
+        assert_eq!(Header::read(&bytes[at..]).map(|h| (h.kind, h.code)), Some((container::DATA, crate::codes::op::SEND_OBJECT_INFO)), "what follows is the data phase's");
+    }
     #[test]
     fn numbers_and_strings_read_back_as_written() {
         let mut w = Writer::new();
