@@ -218,6 +218,31 @@ fn a_card_beside_the_internal_storage_has_its_own_id_and_handles() {
 }
 
 #[test]
+fn a_copy_to_the_card_answers_with_a_handle_on_the_card() {
+    // CopyObject must answer with the handle of the object it made, even
+    // when the copy goes to another storage: the computer needs that handle
+    // to work with the copy. The bug answered OK with no handle at all.
+    let internal = scratch("copy-internal");
+    let card = scratch("copy-card");
+    fs::write(internal.join("note.txt"), b"note").unwrap();
+    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
+    let mut card_storage = storage(&card);
+    card_storage.card = true;
+    r.offer(vec![storage(&internal), card_storage]).unwrap();
+    assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[1]), None).code, response::OK);
+    let note = find(&mut r, 0xFFFF_FFFF, "note.txt");
+    let copied = r.answer(&cmd(op::COPY_OBJECT, &[note, CARD_STORAGE_ID, PARENT_ROOT]), None);
+    assert_eq!(copied.code, response::OK, "{:?}", copied.why);
+    assert_eq!(copied.params.len(), 1, "the copy's handle is answered");
+    let made = copied.params[0];
+    assert!(made >= CARD_HANDLE_BASE, "the copy's handle is on the card");
+    assert_eq!(fs::read(card.join("note.txt")).unwrap(), b"note", "the file is on the card");
+    assert_eq!(info_in(&mut r, made, CARD_STORAGE_ID).name, "note.txt", "the card knows the new handle");
+    fs::remove_dir_all(&internal).unwrap();
+    fs::remove_dir_all(&card).unwrap();
+}
+
+#[test]
 fn a_change_to_the_card_wakes_the_same_wait_as_internal_storage() {
     // Both stores have their own inotify; the responder must wait on all of
     // them, so a file made on the card (the second store) wakes the service
