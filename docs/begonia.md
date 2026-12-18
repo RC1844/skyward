@@ -431,3 +431,28 @@ adb shell /tmp/skyward-tests
 `No such device (os error 19)`——属测试环境限制，非代码缺陷；CI 的 Ubuntu 内核
 支持这些文件系统。备份相关的 3 项（`backup::tests::*`，含 extm 跳过之后的布局）
 在真机全部通过。
+
+### 全局改动的跨机型回归审查（2026-12-18）
+
+用户问本次改造是否破坏原始逻辑、其他机型是否仍可用。逐项核对结论：
+
+| 改动 | 影响面 | 对其他机型的结论 |
+| --- | --- | --- |
+| MTP 多存储（skyward-mtp） | 所有机型 | 协议层改成一对多 storage，单存储机型行为不变；`GET_STORAGE_IDS` 现在返回全部 offered，单存储时仍是原来的一个 id |
+| `offered_tops` 启动无条件加 CARD | 所有机型 | 与原逻辑一致（原来未解密也是无条件 offer CARD）；有卡机型正常，无卡机型在第一次 `offer_storage`（每 tick 跑，用 `place_open(Card)`）就把 CARD 去掉，不误显示 |
+| `data.rs` 加 `/storage/emulated/0`、`/storage/self/primary` 链接 | 所有机型 | 这是 Android 标准的内部存储别名，纯增量、best-effort（建不了就跳过），不影响原 `/sdcard` 挂载/卸载；`close()` 只删这两个链接 |
+| `alias.rs` 去掉 `/sdcard → /mnt/card` 别名、改按 UUID 建 `/storage/<UUID>` | 所有有卡机型 | 修正了「/sdcard 被卡占用」这一错误语义；卡的 UUID 别名是增量，原 `/mnt/card` 挂载点不变 |
+| `wlan.rs` socket 清理 + stderr 日志 | **仅 begonia** | 只有 begonia 用 `abstract_control`（已核对 devices/ 全部 23 个配置，其余无此字段），改动只对抽象控制路径生效 |
+| `description.rs` 补 `<version>1</version>` | 所有 AIDL 机型 | 上游 #109 的官方修法，AIDL HAL 版本恒为 1；单测断言读回正确 |
+| `backup.rs` 加 `extm` 跳过 | 所有机型 | 多跳过一个按启动目录，纯增量、更安全（上游 #103） |
+| 15 个 locale 加 `card_name` | 所有机型 | 纯增量文案，不影响原 `storage_name` |
+
+`devices/` 下所有机型配置**一行未改**（git diff 为空）。
+
+验证：
+- 全 workspace Android 目标 `clippy --all-targets -D warnings` 通过 → 所有机型代码可编译
+- `cargo check --target aarch64-linux-android --workspace --all-targets` 通过
+- `cargo test -p skyward-config`：29/29 通过 → 所有机型配置解析仍正常
+- begonia 真机：device-test 19/19、device-unit-test 13/15（2 环境限制）
+
+结论：**原始逻辑未被破坏，其他机型适配仍可用**。唯一需要在有 A/B 槽位的机型上补做的验证是 `<version>` 描述对 servicemanager 的实际接受（begonia 无 AIDL servicemanager 无法观察），但这是上游官方修法且有单测覆盖。
