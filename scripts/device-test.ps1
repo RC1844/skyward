@@ -136,6 +136,14 @@ if ([int]($uiUnlocked.Trim() | Select-Object -First 1) -gt 0) {
 } else {
     Write-Host "NOTE  the phone is on the lock screen: enter the PIN on it, then run this script again to check MTP offers both storages" -ForegroundColor Yellow
 }
+# The card is handed to the computer writable: a regression left it read-only
+# for the whole MTP session (start filled `offered` so the remount never ran).
+# A write probe on the mount catches that; reading the mount options alone
+# would miss a remount that happened but then got undone.
+$cardRw = Dev-Sh "touch /mnt/card/.device-test-probe 2>/dev/null && echo yes || echo no; rm -f /mnt/card/.device-test-probe 2>/dev/null"
+Check "the card is writable for the computer" ($cardRw -match "yes") ("write probe=" + ($cardRw.Trim() -split '\s+')[0])
+$noMtpStart = Dev-Sh "grep -c 'file transfer did not start' /skyward/run/recovery.log"
+Check "file transfer started without a card-remount error" ([int]($noMtpStart.Trim() | Select-Object -First 1) -eq 0) ("start errors=" + ($noMtpStart.Trim() -replace '\s+',' '))
 
 # --- 7. No recovery failure (update page and others) ------------------------
 $failedLog = Dev-Sh "grep -cE 'recovery failed|panicked' /skyward/run/recovery.log"

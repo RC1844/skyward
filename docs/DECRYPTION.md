@@ -1212,3 +1212,13 @@ wpa_supplicant 对 INTERFACE_ADD 回 FAIL。非抽象分支本来就有“开跑
 
 **验证：** mtp 单测 36/36（含新增 3 项回归测试：card-only 探针、通配符+具体 parent、
 多 store fd 唤醒）；device-test 19/19；真机端到端确认卡可写。
+
+#### 审查补充（2026-12-18 续）
+
+- `close()` 原来无条件删 /storage 的两个链接，改为只删**指向自己建的 target**
+  （/storage/self/primary→/storage/emulated/0、/storage/emulated/0→/sdcard）的链接，
+  不再误删别的组件建的链接。
+- device-test 补两项回归，防止「卡全程只读」的高危 bug 再现：写探针确认卡 rw、
+  日志无 `file transfer did not start`。测试从 19 → **21 项**。
+- 最终镜像 `skyward-begonia-final.img` 已刷入，md5 `1a0c296f…` 与本地 release 一致，
+  21/21 全过。

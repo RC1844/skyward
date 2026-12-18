@@ -211,9 +211,12 @@ fn link_storage_names(at: &Path) -> Result<()> {
 /// Close what opening the partition opened, where the recovery opened it:
 /// /sdcard, the partition's mount, and the device it is read through.
 pub fn close() -> Result<()> {
-    for link in ["/storage/self/primary", "/storage/emulated/0"] {
+    // Take away only the links this module makes, and leave one that points
+    // somewhere else to whoever made it: a phone's own init may name these
+    // differently, and close() is not its business to undo.
+    for (link, target) in [("/storage/self/primary", Path::new("/storage/emulated/0")), ("/storage/emulated/0", Path::new(SDCARD))] {
         let at = Path::new(link);
-        if std::fs::symlink_metadata(at).is_ok_and(|m| m.file_type().is_symlink()) {
+        if std::fs::read_link(at).is_ok_and(|was| was == target) {
             let _ = std::fs::remove_file(at);
         }
     }
