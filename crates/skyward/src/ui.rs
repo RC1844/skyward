@@ -304,6 +304,11 @@ fn offered_tops(app: &App) -> Vec<&'static Path> {
     if app.state.data.storage_open() {
         tops.push(Path::new(skyward_crypto::data::SDCARD));
     }
+    // The card is named from the first moment, before the pages have found
+    // it: a computer that opens a session as the function is bound else
+    // finds a device with nothing in it, and gives up before the card is up.
+    // One the phone does not have is taken back by offer_storage on the
+    // first turn, which knows from place_open whether a card showed.
     tops.push(Path::new(CARD));
     tops
 }
