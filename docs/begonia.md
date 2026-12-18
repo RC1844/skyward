@@ -463,3 +463,31 @@ adb shell /tmp/skyward-tests
 MIUI OTA：解包后只有单个 `skyward-begonia.img`，即本仓打包的 recovery 镜像的重命名
 归档，并非 OTA payload。故"完整 OTA 安装无法在此机复现"的结论不变：无 OTA 包 +
 A-only 无槽位。
+
+### 移植到上游 v0.6.1（分支 begonia-061，2026-12-19）
+
+以上游 0.6.1（`99785c2`）为基线做三方合并（`1622e2f`），18 个冲突文件逐处人工
+判断，两侧语义都保留：上游的 KeyMint/`Service` 枚举、`Refused` 结构化、
+mtp-only USB、likely 目标排序、低电量闸、备份命名行、unread 上报；begonia 的
+A-only 槽位（`current_slot` 为 Option 处全部对上）、SD 卡作为存储位置
+（Place::Card、/mnt/card、卡链接、可写备份）、MTK WiFi 拉起、sysfs 振动后端、
+persist 上的设置、keymaster 解密链。`mtp.rc` 合成为内核 `mtp.gs0` 与 ffs 两
+种 function × 带 adb/不带 adb 两种配置共四条绑定规则。
+
+真机验证（镜像 `target/begonia-061.img`，64 MB，刷入 `duga55gap7ijhirc`）：
+- skyward-mtp 真机单测 **37/37** 通过（合并后全量重跑）
+- device-test 集成 **19/21**：两条 Wi-Fi 失败为测试竞态——设备已解锁时 UI 的
+  WLAN 线程与脚本的 `skyward.test wlan` 各跑一遍 wmt_loader，第二次重置芯片
+  导致 INTERFACE_ADD 报 FAIL； supplicant 日志可见真实扫描完成（17 个
+  SSID）。单独运行 `./skyward.test wlan --seconds 30 --scan`：**power: On，
+  扫到 12 个网络**，通过
+- skyward 真机单测 **24/27**：erofs/f2fs 两失败仍是内核缺文件系统的环境限制
+  （与旧分支一致）；新带入的 0.6.1 导出日志测试在旧镜像的 UI 已把 logd 随
+  服务链带停后 `init.svc.logd` 非 running——logcat 二进制在、logd 进程在，
+  该测试为全新镜像首启（bring_up 起 logd）的验证，属测试环境时序而非缺陷
+- 全 workspace `clippy --all-targets -D warnings`（aarch64-linux-android）通过；
+  `cargo test -p skyward-config` 29+1 通过；begonia.toml 解析通过
+
+回滚点：旧最终镜像 `F:\Work\Rom\skyward\target\begonia\skyward-begonia-final.img`
+未动。
+
