@@ -249,7 +249,14 @@ impl Transfer {
         let storage = tops.iter().map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description: description(top), card: *top == Path::new(CARD) }).collect();
         let service = skyward_mtp::Service::start(device, zone.clone(), storage)?;
         skyward_sys::usb::set_mtp(true);
-        Ok(Transfer { service, offered: tops.iter().map(|p| p.to_path_buf()).collect(), zone: zone.clone() })
+        // `offered` starts empty even though the service was given `tops`:
+        // the card may not be mounted yet this early (the pages find it a
+        // few seconds in), and remounting it here would fail. Leaving it
+        // empty makes the first offer() see the card as newly offered and
+        // remount it writable once it really is there. The service already
+        // knows `tops`, so the computer still sees the storage from the
+        // first moment.
+        Ok(Transfer { service, offered: Vec::new(), zone: zone.clone() })
     }
 
     /// Offer the storage `top` names, for the computer in `lang`, or take it

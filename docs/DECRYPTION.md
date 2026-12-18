@@ -1175,3 +1175,40 @@ wpa_supplicant 对 INTERFACE_ADD 回 FAIL。非抽象分支本来就有“开跑
 `sockets/wlan0` 放一个残留文件也能被清掉并正常起来。
 `skyward wlan` 的 supplicant stderr 改写到 `/skyward/run/wpa_supplicant.log`
 （该 supplicant 的 debug 输出不走 stderr，文件为空，留作以后）。
+
+### 12.20 MTP 多存储改造的代码审查与修复（2026-12-18）
+
+两个独立审查（含 subagent）对 a241203 的多存储改造做了逐行审查，发现并修复如下：
+
+**已修（真机/单测验证）：**
+1. **[critical] `object_handles` 通配符 id + 具体 parent handle 必然失败**：
+   改造后对 id=0/0xFFFFFFFF 遍历全部 store，把同一个 parent handle 发给每个 store，
+   别的 store 不认识该 handle → INVALID_PARENT_OBJECT。修复：parent 是具体 handle 时
+   用 `store_of(parent)` 只查拥有它的 store。
+2. **[critical] `wanted` 过滤跨 store 污染**：`retain` 作用在累积 handles 上却用当前
+   store 的名字判断，前序 store 的 handle 被当作空名丢弃。修复：只对本次 store 的
+   found 过滤。
+3. **[major] `fd()` 只监听第一个 store 的 inotify**：SD 卡上的文件变化不唤醒服务线程。
+   修复：Responder 持有一个 epoll，纳入所有 store 的 inotify fd，`fd()` 返回它。
+4. **[major] `copy_object` 跨存储复制不返回新 handle**：违反 MTP CopyObject 规范。
+   修复：总是 add 到目标 store 并返回 made handle。
+5. **[major] `send_object_info` 空数据询问硬编码 STORAGE_ID**：card-only 电话被答复
+   内部存储 id。修复：从 cmd 参数取 id 并按 storage_id 逻辑解析。
+6. **[major] `storage_named` 丢失 offered 非空守卫**：无 storage 时通配符 id 仍返回 OK。
+   修复：恢复 `!offered.is_empty()` 前置。
+7. **[major] `offer()` 对所有 after id 发 STORE_ADDED**：已存在的 storage 被重复通知。
+   修复：只对 before 中没有的 id 发 STORE_ADDED。
+8. **[high, 跨机型] `Transfer::start` 把 offered 填满导致 SD 卡永不 remount writable**：
+   原逻辑 start 时 offered 留空，第一次 offer 检测到 had→has 跃迁才 remount；改造后
+   start 就填了 CARD，跃迁永远不发生，卡全程只读。修复：start 时 offered 留空（但
+   service 已 offer tops，电脑仍从第一刻看到存储），remount 交给第一次 offer_storage
+   的跃迁。真机验证：冷启动卡 ro → 开启传输后 rw，写探针 WRITABLE。
+
+**未改（评估为可接受/minor）：**
+- `store_of` 依赖 stores 按 base 升序：当前所有调用方（ui.rs）都是 internal 在前、card
+  在后，且 handle 用 base 区分；违反顺序只会报 INVALID_OBJECT_HANDLE 而非读错文件。
+- wildcard id 的 move 目标解析为第一个 storage：跨存储移动被拒是安全行为，客户端罕见。
+- `close()` 无条件删 /storage 链接：FBE 机型不建这些链接，影响有限。
+
+**验证：** mtp 单测 36/36（含新增 3 项回归测试：card-only 探针、通配符+具体 parent、
+多 store fd 唤醒）；device-test 19/19；真机端到端确认卡可写。

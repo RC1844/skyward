@@ -67,9 +67,14 @@ struct Info {
 }
 
 fn info(r: &mut Responder, h: u32) -> Info {
+    info_in(r, h, STORAGE_ID)
+}
+
+/// The object `h` as described by the storage `id` it belongs to.
+fn info_in(r: &mut Responder, h: u32, id: u32) -> Info {
     let bytes = dataset(r.answer(&cmd(op::GET_OBJECT_INFO, &[h]), None));
     let mut rd = Reader::new(&bytes);
-    assert_eq!(rd.u32(), Some(STORAGE_ID));
+    assert_eq!(rd.u32(), Some(id));
     let format = rd.u16().unwrap();
     assert_eq!(rd.u16(), Some(0), "not protected");
     let size = rd.u32().unwrap();
@@ -209,6 +214,104 @@ fn a_card_beside_the_internal_storage_has_its_own_id_and_handles() {
     let all = handles(&mut r, 0xFFFF_FFFF, 0);
     assert_eq!(all.len(), 2);
     fs::remove_dir_all(&internal).unwrap();
+    fs::remove_dir_all(&card).unwrap();
+}
+
+#[test]
+fn a_change_to_the_card_wakes_the_same_wait_as_internal_storage() {
+    // Both stores have their own inotify; the responder must wait on all of
+    // them, so a file made on the card (the second store) wakes the service
+    // just as one on internal storage does.
+    let internal = scratch("watch-internal");
+    let card = scratch("watch-card");
+    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
+    let mut card_storage = storage(&card);
+    card_storage.card = true;
+    r.offer(vec![storage(&internal), card_storage]).unwrap();
+    assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[1]), None).code, response::OK);
+    // Listing makes each store follow its top folder with inotify.
+    handles(&mut r, 0xFFFF_FFFF, 0);
+    let fd = r.fd().expect("an epoll of both stores' watches");
+    // A new file on the card must make that descriptor readable.
+    fs::write(card.join("new.txt"), b"new").unwrap();
+    let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let ready = unsafe { libc::poll(&mut pfd, 1, 2000) };
+    assert_eq!(ready, 1, "a change on the card wakes the shared watch");
+    assert!(!r.changes().is_empty(), "the change is reported");
+    fs::remove_dir_all(&internal).unwrap();
+    fs::remove_dir_all(&card).unwrap();
+}
+
+#[test]
+fn a_wildcard_storage_with_a_folder_handle_uses_the_store_that_owns_it() {
+    // The computer often lists a folder with the "all storages" id and a
+    // concrete parent handle: the handle names one store, so the other
+    // store must not be asked (it does not know the handle) and the files
+    // found must not be filtered with the wrong store's names.
+    let internal = scratch("wild-internal");
+    let card = scratch("wild-card");
+    fs::create_dir_all(internal.join("folder")).unwrap();
+    fs::create_dir_all(card.join("folder")).unwrap();
+    fs::write(internal.join("folder/a.txt"), b"a").unwrap();
+    fs::write(card.join("folder/b.txt"), b"b").unwrap();
+    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
+    let mut card_storage = storage(&card);
+    card_storage.card = true;
+    r.offer(vec![storage(&internal), card_storage]).unwrap();
+    assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[1]), None).code, response::OK);
+    // The card's folder handle under the wildcard storage id resolves to
+    // just the card's store; the other store does not know that handle.
+    // info_in names the storage id to assert, so it can describe a card
+    // object that the plain info() helper (internal only) cannot.
+    let card_folder = {
+        let bytes = dataset(r.answer(&cmd(op::GET_OBJECT_HANDLES, &[CARD_STORAGE_ID, 0, PARENT_ROOT]), None));
+        let mut rd = Reader::new(&bytes);
+        let n = rd.u32().unwrap();
+        (0..n).map(|_| rd.u32().unwrap()).find(|&h| info_in(&mut r, h, CARD_STORAGE_ID).name == "folder").unwrap()
+    };
+    // handles(r, parent, format) always asks with the wildcard storage id.
+    // A concrete parent handle must route to the store that owns it.
+    let names: Vec<String> = handles(&mut r, card_folder, 0)
+        .into_iter()
+        .map(|h| info_in(&mut r, h, CARD_STORAGE_ID).name)
+        .collect();
+    assert_eq!(names, vec!["b.txt"], "only the card's folder is listed, not the other store's");
+    fs::remove_dir_all(&internal).unwrap();
+    fs::remove_dir_all(&card).unwrap();
+}
+
+#[test]
+fn adding_internal_storage_beside_the_card_tells_only_the_internal_one() {
+    // Unlocking while the card is shown changes [card] into [sdcard, card];
+    // the computer must be told of the new storage only, not asked to scan
+    // the card it already has again.
+    let internal = scratch("add-internal");
+    let card = scratch("add-card");
+    let mut card_storage = storage(&card);
+    card_storage.card = true;
+    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
+    r.offer(vec![card_storage]).unwrap();
+    assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[1]), None).code, response::OK);
+    let told = r.offer(vec![storage(&internal), { let mut c = storage(&card); c.card = true; c }]).unwrap();
+    assert_eq!(told, [Event { code: event::STORE_ADDED, param: STORAGE_ID }], "only the internal storage is new");
+    fs::remove_dir_all(&internal).unwrap();
+    fs::remove_dir_all(&card).unwrap();
+}
+
+#[test]
+fn a_card_only_phone_tells_the_card_when_asked_if_it_may_write() {
+    // With no internal storage offered, an empty SendObjectInfo (the
+    // computer asking whether it may write) must name the card it has,
+    // not the internal storage it does not (a multistorage regression).
+    let card = scratch("card-only");
+    let mut r = Responder::new(device(), TimeZone::UTC, Arc::default());
+    let mut card_storage = storage(&card);
+    card_storage.card = true;
+    r.offer(vec![card_storage]).unwrap();
+    assert_eq!(r.answer(&cmd(op::OPEN_SESSION, &[1]), None).code, response::OK);
+    let asked = r.answer(&cmd(op::SEND_OBJECT_INFO, &[CARD_STORAGE_ID, 0]), None);
+    assert_eq!(asked.code, response::OK, "{:?}", asked.why);
+    assert_eq!(asked.params, vec![CARD_STORAGE_ID, PARENT_ROOT, 1], "it names the offered card");
     fs::remove_dir_all(&card).unwrap();
 }
 
