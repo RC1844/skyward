@@ -423,7 +423,7 @@ cargo test --target aarch64-linux-android -p skyward --no-run
 adb shell /tmp/skyward-tests
 ```
 
-真机实跑 15 项：**13 passed, 2 failed**。失败的两项均因手机内核只编了 ext4
+已固化为 scripts/device-unit-test.ps1（-NoBuild 可跳过编译、直接推已构建的二进制），真机实跑 15 项：**13 passed, 2 failed**。失败的两项均因手机内核只编了 ext4
 （`/proc/filesystems` 无 erofs/f2fs），测试里的 loop 设备挂 erofs/f2fs 报
 `No such device (os error 19)`——属测试环境限制，非代码缺陷；CI 的 Ubuntu 内核
 支持这些文件系统。备份相关的 3 项（`backup::tests::*`，含 extm 跳过之后的布局）
