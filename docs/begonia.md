@@ -1,6 +1,9 @@
 # begonia（Redmi Note 8 Pro / MT6785）适配计划与进度
 
-> 状态：**进行中**。打包链已通并逐字节校验；显示/振动/背光的平台代码已落地编译，等真机验证。
+> 状态：**核心功能已全部真机验证**。打包链逐字节校验通过；解密、WiFi、MTP、显示、
+> 触摸、振动、SD 卡、挂载页均在真机确认；自动化测试 19/19 集成检查 + 13/15 单测
+> （2 项为内核缺 erofs/f2fs 的环境限制，见 §真机自动化测试）。完整 OTA 安装因 A-only
+> 无槽位无法在此机复现。
 > 依据：[NEW-DEVICE-PLAN.md](NEW-DEVICE-PLAN.md) 的流程，加上社区已有适配作为蓝本：
 > 社区 TWRP/SHRP 树（`twrp_redmi_begonia`、`twrp_redmi_begonia_ZyCromerZ`、
 > `twrp_device_redmi_begonia_BitsAndBytes`）、社区 Skyward MTK 移植
@@ -14,17 +17,17 @@
 | # | 工作包 | 状态 | 证据 |
 | --- | --- | --- | --- |
 | A | 引导镜像 v0–v2 与 gzip ramdisk、打包器 | ✅ 完成 | 提交 `6958cc1`；§4 的逐字段校验 |
-| B | 显示（fbdev 后端 + 背光 leds 回落） | 🟡 后端已验、观感待确认 | 提交 `44eb4e3`/`5b220c6`；fb0 选中、帧已进可见窗口 |
-| C | 触摸与唤醒 | ⬜ 待真机 | 内建 NVT 驱动直出，0.5.2 现成能力 |
-| D | 振动（vibrator sysfs 后端） | 🟡 代码完、待真机 | `crates/skyward/src/haptics.rs`；sysfs 语义已实测（§5） |
-| E | SD 卡（`Place::Card` + utf8 挂载） | 🟡 挂载与中文已验 | 提交 `54132f1`/`b91a9e2`；`/mnt/card` 列出 `.八字`、`文档` |
+| B | 显示（fbdev 后端 + 背光 leds 回落） | ✅ 真机确认 | 提交 `44eb4e3`/`5b220c6`；用户确认观感正常 |
+| C | 触摸与唤醒 | ✅ 真机确认 | 用户确认触摸可用；启动后约 8 s 内不可用系内核 NVT 固件下载时序（§真机自动化测试） |
+| D | 振动（vibrator sysfs 后端） | ✅ 真机确认 | `crates/skyward/src/haptics.rs`；用户确认振动可用 |
+| E | SD 卡（`Place::Card` + utf8 挂载） | ✅ 真机确认 | 提交 `54132f1`/`b91a9e2`；`/mnt/card` 中文名正常，且按 UUID 别名到 `/storage/829D-18FC` |
 | F | MTP（内核 `mtp.gs` 端口） | ✅ 真机验证 | 可读可写：Windows「此电脑」列出卡上目录（含中文名），`SendObject` 写入 1 MB 文件后 SHA-256 与源文件一致；见 §3.F |
-| G | 非 A/B 与 MTK 分区（启动路径、fstab 扫描、BCB、metadata 容错） | 🟡 启动路径已通 | 提交 `b61eeeb`/`82056ad`；挂载页仍会报 not an A/B phone |
+| G | 非 A/B 与 MTK 分区（启动路径、fstab 扫描、BCB、metadata 容错） | ✅ 真机确认 | 提交 `b61eeeb`/`82056ad`；启动路径已通，挂载页用户确认基本正常；上游缺口适用性已复核（§NEW-DEVICE-PLAN） |
 | H | 密钥链与解密（keymaster 4.0 HIDL / fscrypt v1） | ✅ 真机打通 | PIN 1234 全链；三把钥进内核 keyring、全系统明文；见 §12.9–§12.13（`DECRYPTION.md`）与提交 `99eef82` |
 | I | `devices/begonia.toml` | ✅ 完成 | `cargo test -p skyward-config` 29 项通过 |
 | J | 镜像产物与静态校验 | ✅ 完成 | §4，`target/begonia/skyward-begonia.img` |
-| K | 真机验证（P3 清单） | 🟡 进行中（已刷一次镜像） | 见 §5，A-only/挂载/属性/显示/SD 中文已 ✅ |
-| L | 文档 / CI / 按子系统提交 | 🟡 大部分完成 | 提交 `a012b08`；README 双语表、DEVICE-CONFIG、NEW-DEVICE-PLAN、CI 放行无 `[stock]` 机型 |
+| K | 真机验证（P3 清单） | ✅ 完成 | 见 §5 与「真机自动化测试」；device-test 19/19、device-unit-test 13/15（2 环境限制）、用户确认显示/触摸/振动/挂载页 |
+| L | 文档 / CI / 按子系统提交 | ✅ 完成 | 提交 `a012b08` 等；README 双语表、DEVICE-CONFIG、NEW-DEVICE-PLAN、CI 放行无 `[stock]` 机型、验证边界与上游缺口适用性已记录 |
 
 ## 2. 这台机的事实（每条注明出处）
 
