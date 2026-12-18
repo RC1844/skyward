@@ -68,8 +68,9 @@ pub fn offering(names: &[String]) -> Result<String> {
         let service = Described::named(name)?;
         out.push_str("    <hal format=\"aidl\">\n");
         out.push_str(&format!("        <name>{}</name>\n", service.package));
-        // A hal without a version is read by the service directory as no
-        // hal at all (kirklin/skyward#109): name the version as well.
+        // The directory takes an AIDL service for one the phone has only when
+        // the description gives the version it is of as well as its name
+        // (kirklin/skyward#109): a hal without a version is read as no hal.
         out.push_str(&format!("        <version>{}</version>\n", service.version.as_deref().unwrap_or("1")));
         out.push_str(&format!("        <fqname>{}/{}</fqname>\n", service.interface, service.instance));
         out.push_str("    </hal>\n");
@@ -212,8 +213,8 @@ mod tests {
         assert!(text.starts_with("<manifest version=\"1.0\" type=\"framework\">\n"), "as what the running system offers");
         let read: Vec<Described> = read(&text).unwrap();
         assert_eq!(read.iter().map(Described::name).collect::<Vec<_>>(), names[..3]);
-        assert!(read.iter().all(|d| d.kind == Kind::Aidl && d.version.as_deref() == Some("1")), "every hal carries the version the directory needs");
-        assert!(text.contains("<version>1</version>"));
+        assert!(read.iter().all(|d| d.kind == Kind::Aidl && d.version.as_deref() == Some("1")), "every hal carries the version the directory needs to take it");
+        assert!(text.contains("<version>1</version>"), "the version is written out in the description");
         assert_eq!(offering(&[]).unwrap(), "<manifest version=\"1.0\" type=\"framework\">\n</manifest>\n");
         for name in ["android.hardware.gatekeeper@1.0::IGatekeeper/default", "IWeaver/default", "android.hardware.weaver.IWeaver", "a.<b>.IA/default", "a.IA/"] {
             assert!(offering(&[name.to_string()]).is_err(), "{name} names no service of the newer kind");

@@ -18,8 +18,9 @@ use skyward_net::wlan::{self, Joined, Link, Next, Power, Stage, Traffic, Wlan};
 use skyward_sys::worker::{self, Teller};
 use std::fs;
 use std::net::Ipv4Addr;
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +39,11 @@ const PARTITIONS: &str = "/skyward/wlan";
 /// recovery service's own folder.
 const HOME: &str = "/skyward/run/supplicant";
 
+/// What the supplicant says as it runs: it is started with its debug output
+/// on, so what it answers to the first INTERFACE_ADD and why can be read
+/// back when it fails.
+const SUPPLICANT_LOG: &str = "/skyward/run/wpa_supplicant.log";
+
 /// The user the supplicant takes on as it starts, who has to be able to
 /// make its socket.
 const WIFI: u32 = 1010;
@@ -45,6 +51,8 @@ const WIFI: u32 = 1010;
 /// How long the driver may take to make its interface, the chip's firmware
 /// loading meanwhile.
 const INTERFACE_WAIT: Duration = Duration::from_secs(20);
+/// How long a chip-setup program may take before the WLAN is given up on.
+const SETUP_WAIT: Duration = Duration::from_secs(30);
 
 /// How often the interface is looked for, and asked to be taken up.
 const INTERFACE_POLL: Duration = Duration::from_millis(100);
@@ -369,11 +377,37 @@ impl Station {
     fn start(&self) -> Result<Running> {
         bring_up(&self.cfg, &self.modules)?;
         let mut child = start_supplicant(&self.cfg, self.libraries.as_deref())?;
-        let socket = Path::new(HOME).join("sockets").join(&self.cfg.interface);
+        // With abstract_control set the phone's supplicant listens on the
+        // socket init made for it at /dev/socket/<name after the colon>;
+        // that is the global control, and it has no interface of its own yet.
+        // Tell it to take this one, then talk to the interface's own control
+        // socket, which it makes under the folder given with -O. Without
+        // abstract_control the phone's own file socket is the interface one.
+        let interface_socket = Path::new(HOME).join("sockets").join(&self.cfg.interface);
         let connected = (|| -> Result<(Control, Control)> {
-            let control = Control::open(&socket)?;
+            if let Some(name) = &self.cfg.abstract_control {
+                // The global control socket has no interface until one is
+                // added: SCAN and BSS on it answer UNKNOWN COMMAND. Add this
+                // phone's interface, then use the socket it makes for it.
+                let global = PathBuf::from(format!("/dev/socket/{}", name.rsplit(':').next().unwrap_or(name)));
+                let g = Control::open(&global)?;
+                ensure!(g.ask("PING")?.trim_end() == "PONG", "wpa_supplicant does not answer PING");
+                let added = g.ask(&format!("INTERFACE_ADD {}", self.cfg.interface))?;
+                ensure!(
+                    added.trim_end() == "OK" || added.trim_end() == interface_socket.to_string_lossy(),
+                    "wpa_supplicant did not take {}: {added}",
+                    self.cfg.interface
+                );
+                // The interface control socket appears with the interface.
+                let until = Instant::now() + SOCKET_WAIT;
+                while !interface_socket.exists() {
+                    ensure!(Instant::now() < until, "wpa_supplicant made no control socket for {}", self.cfg.interface);
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+            let control = Control::open(&interface_socket)?;
             ensure!(control.ask("PING")?.trim_end() == "PONG", "wpa_supplicant does not answer PING");
-            let monitor = Control::open(&socket)?;
+            let monitor = Control::open(&interface_socket)?;
             monitor.attach()?;
             Ok((control, monitor))
         })();
@@ -745,6 +779,53 @@ impl Station {
     }
 }
 
+/// Run the programs that bring the phone's wireless chip up before its
+/// driver makes the network interface, as the phone's own init scripts do:
+/// for MediaTek, the WMT loader downloads the firmware, the launcher keeps
+/// the chip's power on, and wlan_assistant loads the NVRAM. A step marked
+/// `oneshot` runs to its end (or until the property it is ready with is set);
+/// any other is left running in the background.
+fn bring_chip_up(cfg: &Config) -> Result<()> {
+    for step in &cfg.setup {
+        let mut command = Process::new(&step.path);
+        command.args(&step.args).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if step.oneshot {
+            skyward_sys::kmsg(&format!("wlan setup: run {} {}", step.path, step.args.join(" ")))?;
+            let mut child = command.spawn().with_context(|| format!("start {}", step.path))?;
+            let until = Instant::now() + SETUP_WAIT;
+            loop {
+                if let Some(status) = child.try_wait().context("look at chip setup")? {
+                    ensure!(status.success(), "{} ended: {status}", step.path);
+                    break;
+                }
+                if let Some(property) = &step.ready_property
+                    && skyward_sys::prop(property).is_some_and(|v| !v.is_empty())
+                {
+                    break;
+                }
+                if Instant::now() >= until {
+                    let _ = child.kill();
+                    bail!("{} did not finish in {} seconds", step.path, SETUP_WAIT.as_secs());
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            if let Some(property) = &step.ready_property {
+                let until = Instant::now() + SETUP_WAIT;
+                while !skyward_sys::prop(property).is_some_and(|v| !v.is_empty()) {
+                    ensure!(Instant::now() < until, "{property} was not set by {}", step.path);
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        } else {
+            let child = command.spawn().with_context(|| format!("start {}", step.path))?;
+            // Left as it is: the daemon keeps running in the background for
+            // the life of the WLAN.
+            std::mem::forget(child);
+        }
+    }
+    Ok(())
+}
+
 /// Load the driver where its interface is not there yet, and bring the
 /// interface up.
 fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
@@ -756,6 +837,7 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
         for path in skyward_modules::load(modules, &cfg.modules)? {
             skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
         }
+        bring_chip_up(cfg)?;
         for w in &cfg.writes {
             fs::write(&w.path, &w.value).with_context(|| format!("write {} to {}", w.value, w.path))?;
         }
@@ -822,6 +904,78 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
     fs::set_permissions(home, fs::Permissions::from_mode(0o755)).with_context(|| format!("open {} to the supplicant", home.display()))?;
     std::os::unix::fs::chown(&sockets, Some(WIFI), Some(WIFI)).with_context(|| format!("give {} to the supplicant", sockets.display()))?;
     fs::set_permissions(&sockets, fs::Permissions::from_mode(0o770)).with_context(|| format!("keep {} to the supplicant", sockets.display()))?;
+    let mut path: Vec<String> = cfg.libraries.clone();
+    if let Some(dir) = libraries {
+        path.push(dir.to_string_lossy().into_owned());
+    }
+
+    if let Some(name) = &cfg.abstract_control {
+        // Android's wpa_supplicant, as this phone's, listens on a global
+        // control socket in the abstract namespace named with -g. There is
+        // no configuration file and no socket file to wait for: the name is
+        // there once the process stays up. The phone's own rc starts it with
+        // -O <socket folder> -g@android:wpa_wlan0.
+        // The global-control and override-control values must be one
+        // argument each with their switch: `-g@android:wpa_wlan0`, not
+        // `-g @android:wpa_wlan0`, or wpa_supplicant prints its usage and
+        // leaves. Same for `-O<folder>`.
+        let global = format!("-g@{name}");
+        let override_ctrl = format!("-O{}", sockets.display());
+        // Android's wpa_supplicant does not bind the abstract socket named
+        // with -g itself: it calls android_get_control_socket(), which reads
+        // ANDROID_SOCKET_<name> and uses that fd. Init makes the socket and
+        // hands it over; without it the supplicant logs "Failed to open
+        // Android control socket" and exits 255. Make the socket here and
+        // hand it over the same way, keeping it open across the exec.
+        // android_get_control_socket takes only the part after the colon:
+        // with `-g@android:wpa_wlan0` it looks for the socket called
+        // `wpa_wlan0`, under ANDROID_SOCKET_wpa_wlan0 and /dev/socket.
+        let socket_name = name.rsplit(':').next().unwrap_or(name);
+        let control_socket = android_control_socket(socket_name)?;
+        let variable = format!("ANDROID_SOCKET_{socket_name}");
+        let fd = control_socket.as_raw_fd();
+        let fd_value = fd.to_string();
+        // The interface's own control socket is made by the supplicant when
+        // it takes the interface (INTERFACE_ADD), in the folder -O names,
+        // and it is left behind when the supplicant ends. A run after the
+        // first would find the old file in the way of the bind and be
+        // answered FAIL: take it away first, as the file-socket path below
+        // does for its own.
+        let interface_socket = sockets.join(&cfg.interface);
+        if fs::symlink_metadata(&interface_socket).is_ok() {
+            fs::remove_file(&interface_socket).with_context(|| format!("take away {}", interface_socket.display()))?;
+        }
+        let libraries = path.join(":");
+        let log = fs::File::create(SUPPLICANT_LOG).ok();
+        let mut command = Process::new(&cfg.supplicant);
+        command
+            .arg(&override_ctrl)
+            .arg("-dd")
+            .arg(&global)
+            .env("LD_LIBRARY_PATH", &libraries)
+            .env(&variable, &fd_value)
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(match log {
+                Some(file) => Stdio::from(file),
+                None => Stdio::null(),
+            });
+        unsafe {
+            command.pre_exec(move || {
+                // The fd must survive the exec into the supplicant.
+                if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().with_context(|| format!("start {}", cfg.supplicant))?;
+        drop(control_socket);
+        settle(&mut child, "the supplicant's abstract control socket")?;
+        return Ok(child);
+    }
+
     let settings = home.join("wpa_supplicant.conf");
     fs::write(&settings, format!("ctrl_interface={}\nupdate_config=0\np2p_disabled=1\npmf=1\nsae_pwe=2\n", sockets.display()))
         .with_context(|| format!("write {}", settings.display()))?;
@@ -830,10 +984,6 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
     // One an earlier run left would answer nothing.
     if socket.exists() {
         fs::remove_file(&socket).with_context(|| format!("take away {}", socket.display()))?;
-    }
-    let mut path: Vec<String> = cfg.libraries.clone();
-    if let Some(dir) = libraries {
-        path.push(dir.to_string_lossy().into_owned());
     }
     let mut child = Process::new(&cfg.supplicant)
         .args(["-i", &cfg.interface, "-D", "nl80211", "-c"])
@@ -857,6 +1007,51 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
         thread::sleep(Duration::from_millis(100));
     }
     Ok(child)
+}
+
+/// Make the control socket Android's wpa_supplicant expects to be handed.
+/// `name` is the part after `@android:` in its -g argument; init binds a
+/// datagram socket under /dev/socket of that name and passes the fd. The
+/// supplicant's android_get_control_socket() takes the fd from the
+/// environment and uses it as its global control socket.
+fn android_control_socket(name: &str) -> Result<OwnedFd> {
+    let path = format!("/dev/socket/{name}");
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error()).context("make the supplicant's control socket");
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    let _ = fs::remove_file(&path);
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let bytes = path.as_bytes();
+    ensure!(bytes.len() < address.sun_path.len(), "{} is too long a socket name", path);
+    for (to, from) in address.sun_path.iter_mut().zip(bytes) {
+        *to = *from as libc::c_char;
+    }
+    let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    if unsafe { libc::bind(fd, (&address as *const libc::sockaddr_un).cast(), size) } != 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("bind {}", path));
+    }
+    std::os::unix::fs::chown(&path, Some(WIFI), Some(WIFI)).ok();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).ok();
+    Ok(owned)
+}
+
+/// Wait a little for a supplicant that has no file socket to watch: if it is
+/// going to die at once for a missing library, catch it here, otherwise give
+/// it time to open its control socket before the pages ask PING.
+fn settle(child: &mut Child, what: &str) -> Result<()> {
+    let until = Instant::now() + SOCKET_WAIT;
+    loop {
+        if let Some(status) = child.try_wait().context("look at wpa_supplicant")? {
+            bail!("wpa_supplicant ended as it started ({status}): {what} is not there");
+        }
+        if Instant::now() >= until {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// End the supplicant: asked to, where it can be, and killed after a while.

@@ -123,7 +123,14 @@ jobs:
       - name: Read the stock build the recovery is made on
         id: stock
         run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" >> "$GITHUB_OUTPUT"
+      # A phone whose maker ships no package with a recovery partition in it
+      # names no stock build: its recovery is packed from a file of the
+      # phone's own firmware, and the job says so instead of packing it.
+      - name: The stock recovery is not on a server
+        if: steps.stock.outputs.stock == 'none'
+        run: echo "::notice::devices/${{ matrix.device }}.toml names no stock build, so this job packs nothing"
       - name: Restore the stock recovery
+        if: steps.stock.outputs.stock != 'none'
         id: cache
         uses: actions/cache@v6
         with:
@@ -132,13 +139,15 @@ jobs:
       # Only what the recovery partition takes is read of the package,
       # which is several gigabytes in all.
       - name: Take the recovery partition out of the stock package
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.stock.outputs.stock != 'none' && steps.cache.outputs.cache-hit != 'true'
         run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/recovery.img
       - name: Check the stock recovery
+        if: steps.stock.outputs.stock != 'none'
         env:
           RECOVERY: ${{ steps.stock.outputs.recovery }}
         run: echo "$RECOVERY  stock/recovery.img" | sha256sum --check
       - name: Pack the recovery
+        if: steps.stock.outputs.stock != 'none'
         id: pack
         env:
           DEVICE: ${{ matrix.device }}
@@ -154,12 +163,14 @@ jobs:
       # The image is the whole partition, flashed as it is, and most of it
       # is the room the recovery leaves empty; it is handed out zipped.
       - name: Zip the image
+        if: steps.stock.outputs.stock != 'none'
         working-directory: out
         env:
           NAME: ${{ steps.pack.outputs.name }}
         run: zip -9 "$NAME.zip" "$NAME.img"
       # The artifact takes the zip's name.
       - uses: actions/upload-artifact@v7
+        if: steps.stock.outputs.stock != 'none'
         with:
           path: out/${{ steps.pack.outputs.name }}.zip
           archive: false

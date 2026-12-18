@@ -22,21 +22,66 @@ const TICKS_STRENGTH: f32 = 0.415;
 /// phone's own system leaves them: the motor comes to rest on its own
 /// before taking them away brakes it.
 const TICKS_REST: Duration = Duration::from_millis(40);
-/// One pulse of a motor the leds class exposes, which stops on its own.
+
+/// How long one pulse of a motor with no force-feedback device lasts. The
+/// driver plays the brightness written for the time its `duration` says and
+/// stops on its own, so the pulse is that time, not a waveform.
 const PULSE: Duration = Duration::from_millis(30);
 /// The longer pulse the screen going off gets on such a motor.
 const TICKS_PULSE: Duration = Duration::from_millis(60);
 
-/// The vibration motor, played through the kernel's force-feedback
-/// events. The driver fills its queue with a made click's samples as the
+/// The vibration motor, played the way the phone's driver takes it: through
+/// the kernel's force-feedback events where it makes an input device, and
+/// through the vibrator's sysfs brightness where it has none.
+pub struct Haptics {
+    backend: Backend,
+}
+
+enum Backend {
+    /// A driver that plays periodic force-feedback effects on an input
+    /// device.
+    Evdev(Motor),
+    /// A driver whose motor is a vibrator the leds class exposes: the
+    /// brightness it is driven at, and the `activate` that starts it.
+    Sysfs(Led),
+}
+
+impl Haptics {
+    /// The motor the configuration names, opened and at the strength it
+    /// says.
+    pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
+        match &cfg.sysfs {
+            Some(dir) => Ok(Haptics { backend: Backend::Sysfs(Led::open(dir, cfg.strength)?) }),
+            None => Ok(Haptics { backend: Backend::Evdev(Motor::open(cfg)?) }),
+        }
+    }
+
+    /// One short click at the strength the slider's `position` gives, after
+    /// taking away one still playing. Gives how long it plays.
+    pub fn click(&mut self, position: f32) -> Result<Duration> {
+        match &mut self.backend {
+            Backend::Evdev(motor) => motor.click(position),
+            Backend::Sysfs(led) => led.pulse(share(&led.strength, position), PULSE),
+        }
+    }
+
+    /// The ticks of the screen going off, as strong as the phone's own
+    /// system plays them whatever the slider says. Gives how long they play.
+    pub fn ticks(&mut self) -> Result<Duration> {
+        match &mut self.backend {
+            Backend::Evdev(motor) => motor.ticks(),
+            Backend::Sysfs(led) => led.pulse(TICKS_STRENGTH, TICKS_PULSE),
+        }
+    }
+}
+
+/// The vibration motor of a driver that plays periodic force-feedback
+/// effects. The driver fills its queue with a made click's samples as the
 /// click is loaded, refilling it for no second play, and keeps the click
 /// playing after its samples have run out, even when told to stop, until
 /// the click is taken away. So each click is loaded as it is played, at the
 /// strength the slider gives, and taken away once it has played out.
-pub struct Haptics {
-    /// A motor the leds class exposes, driven by brightness pulses instead
-    /// of force-feedback events: phones whose vibrator has no ff device.
-    sysfs: Option<Led>,
+struct Motor {
     dev: File,
     click: Click,
     ticks: Click,
@@ -59,29 +104,13 @@ enum Click {
     Samples { data: Vec<i8>, rate: u32 },
 }
 
-impl Haptics {
+impl Motor {
     /// The force-feedback device and the configured click. Loading a click
     /// fills the driver's queue with what it plays, so the click is loaded
     /// only as it is played.
-    pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
-        // A motor the leds class exposes has no force-feedback device: it
-        // is driven by brightness pulses, so no resonance or waveform is
-        // needed. Open it and leave the ff side unopened.
-        if let Some(dir) = &cfg.sysfs {
-            let led = Led::open(dir)?;
-            return Ok(Haptics {
-                sysfs: Some(led),
-                dev: File::open(std::path::Path::new("/dev/null"))?,
-                click: Click::Kept(0),
-                ticks: Click::Kept(0),
-                strength: cfg.strength,
-                scale_samples: false,
-                playing: Arc::new(Mutex::new(None)),
-                clicks: 0,
-            });
-        }
+    fn open(cfg: &skyward_config::Haptics) -> Result<Motor> {
         let (path, dev) = motor()?;
-        let file = cfg.resonance.as_deref().context("a force-feedback motor needs its resonance file")?;
+        let file = cfg.resonance.as_deref().with_context(|| "the motor's resonant frequency file is not named")?;
         let hz = resonance(file)?;
         let click = match cfg.click {
             Some(id) => {
@@ -94,24 +123,14 @@ impl Haptics {
             }
         };
         let ticks = Click::Samples { data: ticks(hz), rate: TICKS_RATE };
-        Ok(Haptics { sysfs: None, dev, click, ticks, strength: cfg.strength, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 })
+        Ok(Motor { dev, click, ticks, strength: cfg.strength, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 })
     }
 
-    /// One short click at the strength the slider's `position` gives, after
-    /// taking away one still playing. Gives how long it plays.
-    pub fn click(&mut self, position: f32) -> Result<Duration> {
-        if let Some(led) = &self.sysfs {
-            return led.pulse(share(&self.strength, position), PULSE);
-        }
+    fn click(&mut self, position: f32) -> Result<Duration> {
         self.start(false, share(&self.strength, position))
     }
 
-    /// The ticks of the screen going off, as strong as the phone's own
-    /// system plays them whatever the slider says. Gives how long they play.
-    pub fn ticks(&mut self) -> Result<Duration> {
-        if let Some(led) = &self.sysfs {
-            return led.pulse(TICKS_STRENGTH, TICKS_PULSE);
-        }
+    fn ticks(&mut self) -> Result<Duration> {
         self.start(true, TICKS_STRENGTH)
     }
 
@@ -146,6 +165,50 @@ impl Haptics {
         });
         Ok(length)
     }
+}
+
+/// The motor of a phone whose driver makes no force-feedback device: a
+/// vibrator of the leds class, driven at a brightness and started with
+/// `activate`. Its driver plays the brightness for the time `duration` says
+/// and stops on its own, so a click is one pulse of the strength the slider
+/// gives.
+struct Led {
+    dir: PathBuf,
+    max: u32,
+    strength: Strength,
+}
+
+impl Led {
+    fn open(dir: &str, strength: Strength) -> Result<Led> {
+        let dir = PathBuf::from(dir);
+        let file = dir.join("max_brightness");
+        let text = fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
+        let max: u32 = text.trim().parse().with_context(|| format!("{} holds {text:?}", file.display()))?;
+        ensure!(max > 0, "{} says the motor is driven at no strength", file.display());
+        ensure!(dir.join("activate").exists(), "{} is no vibrator: it has no activate to start it with", dir.display());
+        eprintln!("haptics {}: clicks and ticks as pulses of up to {max}", dir.display());
+        Ok(Led { dir, max, strength })
+    }
+
+    /// One pulse at `share` of the full strength, `length` long.
+    fn pulse(&self, share: f32, length: Duration) -> Result<Duration> {
+        let brightness = (share.clamp(0.0, 1.0) * self.max as f32).round() as u32;
+        let brightness = brightness.clamp(1, self.max);
+        // `duration` is a file to write alone: the driver answers no read of
+        // it, and how long it plays is what it was written.
+        write(&self.dir, "duration", u32::try_from(length.as_millis()).unwrap_or(u32::MAX))?;
+        write(&self.dir, "brightness", brightness)?;
+        write(&self.dir, "activate", 1)?;
+        Ok(length)
+    }
+}
+
+/// Write `value` to the file `name` of the sysfs directory `dir`, which
+/// answers a read of none of these.
+fn write(dir: &Path, name: &str, value: u32) -> Result<()> {
+    let path = dir.join(name);
+    let mut file = OpenOptions::new().write(true).open(&path).with_context(|| format!("open {}", path.display()))?;
+    write!(file, "{value}").with_context(|| format!("write {} to {}", value, path.display()))
 }
 
 /// Play the configured click once at the slider's `position`, or else the
@@ -294,42 +357,4 @@ fn erase(dev: &File, id: i16) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-/// A motor the leds class exposes: the brightness it is driven at and an
-/// `activate` that starts it, with no force-feedback device or waveform.
-struct Led {
-    dir: PathBuf,
-    max: u32,
-}
-
-impl Led {
-    fn open(dir: &str) -> Result<Led> {
-        let dir = PathBuf::from(dir);
-        let file = dir.join("max_brightness");
-        let text = fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
-        let max: u32 = text.trim().parse().with_context(|| format!("{} holds {text:?}", file.display()))?;
-        ensure!(max > 0, "{} says the motor is driven at no strength", file.display());
-        ensure!(dir.join("activate").exists(), "{} is no vibrator: it has no activate", dir.display());
-        eprintln!("haptics {}: clicks and ticks as pulses of up to {max}", dir.display());
-        Ok(Led { dir, max })
-    }
-
-    /// One pulse at `share` of full strength, `length` long.
-    fn pulse(&self, share: f32, length: Duration) -> Result<Duration> {
-        let brightness = (share.clamp(0.0, 1.0) * self.max as f32).round() as u32;
-        let brightness = brightness.clamp(1, self.max);
-        // `duration` answers no read: how long it plays is what was written.
-        write(&self.dir, "duration", u32::try_from(length.as_millis()).unwrap_or(u32::MAX))?;
-        write(&self.dir, "brightness", brightness)?;
-        write(&self.dir, "activate", 1)?;
-        Ok(length)
-    }
-}
-
-/// Write `value` to a sysfs file that answers no read.
-fn write(dir: &Path, name: &str, value: u32) -> Result<()> {
-    let path = dir.join(name);
-    let mut file = OpenOptions::new().write(true).open(&path).with_context(|| format!("open {}", path.display()))?;
-    write!(file, "{value}").with_context(|| format!("write {} to {}", value, path.display()))
 }

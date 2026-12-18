@@ -60,30 +60,44 @@ fn drives_in(listed: &Path) -> Result<Vec<Drive>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(listed).with_context(|| format!("read {}", listed.display()))? {
         let link = entry.with_context(|| format!("read {}", listed.display()))?.path();
-        let Some(device) = present(fs::canonicalize(&link)).with_context(|| format!("follow {}", link.display()))? else { continue };
-        if !on_usb(&device) {
+        let Some(disk) = drive_at(&link)? else { continue };
+        if !on_usb(&disk.device) {
             continue;
         }
-        // A card reader with no card in it is a disk of no size.
-        let Some(size) = sectors(&device)? else { continue };
-        if size == 0 {
-            continue;
-        }
-        let Some(inside) = present(fs::read_dir(&device)).with_context(|| format!("read {}", device.display()))? else { continue };
-        let mut parts = Vec::new();
-        for entry in inside {
-            let dir = entry.with_context(|| format!("read {}", device.display()))?.path();
-            if !dir.join("partition").is_file() {
-                continue;
-            }
-            let Some(size) = sectors(&dir)? else { continue };
-            parts.push((name(&dir)?, size * 512));
-        }
-        parts.sort();
-        found.push(Drive { disk: name(&link)?, parts });
+        found.push(disk.drive);
     }
     found.sort_by(|a, b| a.disk.cmp(&b.disk));
     Ok(found)
+}
+
+/// A disk the kernel lists under its block folder, with the device it hangs
+/// from.
+pub(crate) struct Disk {
+    pub drive: Drive,
+    pub device: std::path::PathBuf,
+}
+
+/// The disk the kernel lists at link, with its partitions, once it holds
+/// anything at all: a card reader with no card in it is a disk of no size,
+/// and a disk pulled out as it is looked at is gone.
+pub(crate) fn drive_at(link: &Path) -> Result<Option<Disk>> {
+    let Some(device) = present(fs::canonicalize(link)).with_context(|| format!("follow {}", link.display()))? else { return Ok(None) };
+    let Some(size) = sectors(&device)? else { return Ok(None) };
+    if size == 0 {
+        return Ok(None);
+    }
+    let Some(inside) = present(fs::read_dir(&device)).with_context(|| format!("read {}", device.display()))? else { return Ok(None) };
+    let mut parts = Vec::new();
+    for entry in inside {
+        let dir = entry.with_context(|| format!("read {}", device.display()))?.path();
+        if !dir.join("partition").is_file() {
+            continue;
+        }
+        let Some(size) = sectors(&dir)? else { continue };
+        parts.push((name(&dir)?, size * 512));
+    }
+    parts.sort();
+    Ok(Some(Disk { drive: Drive { disk: name(link)?, parts }, device }))
 }
 
 /// Whether a disk's device hangs from a USB bus, `usb1` and the like, as a
@@ -125,12 +139,22 @@ fn present<T>(r: std::io::Result<T>) -> std::io::Result<Option<T>> {
 /// disk, that holds a filesystem the kernel reads. Gives the partition and
 /// the filesystem shown.
 pub fn mount(drive: &Drive, at: &Path) -> Result<(String, &'static str)> {
+    show(drive, at, true)
+}
+
+/// Show `drive` at `at`, read only where `readonly` says so: the first of
+/// its partitions, or its disk, that holds a filesystem the kernel reads.
+/// Gives the partition and the filesystem shown.
+pub fn show(drive: &Drive, at: &Path, readonly: bool) -> Result<(String, &'static str)> {
     fs::create_dir_all(at).with_context(|| format!("create {}", at.display()))?;
     let mut tried = Vec::new();
     for name in drive.candidates() {
         let device = Path::new(DEV_BLOCK).join(name);
         for (filesystem, own) in FILESYSTEMS {
-            let options: Vec<String> = ["ro", "nosuid", "nodev", "noexec", own].map(str::to_string).into();
+            let mut options: Vec<String> = ["nosuid", "nodev", "noexec", own].map(str::to_string).into();
+            if readonly {
+                options.insert(0, "ro".to_string());
+            }
             match mount::mount(&device, at, filesystem, &options) {
                 Ok(()) => return Ok((name.to_string(), filesystem)),
                 Err(e) => tried.push(format!("{name} as {filesystem}: {}", e.root_cause())),

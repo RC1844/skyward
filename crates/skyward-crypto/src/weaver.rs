@@ -18,6 +18,8 @@ const INTERFACE: &str = "android.hardware.weaver.IWeaver";
 
 const GET_CONFIG: u32 = 1;
 const READ: u32 = 2;
+/// The third method in `IWeaver.aidl`: `void write(int, byte[], byte[])`.
+const WRITE: u32 = 3;
 
 /// How a read went, as the weaver's second version says it in its answer.
 const READ_OK: i32 = 0;
@@ -93,6 +95,21 @@ fn value(read: &mut Reader) -> Result<Vec<u8>> {
     }
 }
 
+/// The call that overwrites `slot` with `value` behind `key`.
+fn ask_write(slot: u32, key: &[u8], value: &[u8]) -> Parcel {
+    let mut call = Parcel::call(INTERFACE);
+    call.i32(slot as i32);
+    call.blob(key);
+    call.blob(value);
+    call
+}
+
+/// What the weaver answered a write with: nothing but whether it went
+/// through. `write` is a void method, so the reply carries only its status.
+fn written(read: &mut Reader) -> Result<()> {
+    status::ok(read).context("write the slot of the weaver")
+}
+
 /// The phone's weaver, as this program talks to it.
 #[cfg(target_os = "android")]
 pub struct Weaver<'a> {
@@ -119,6 +136,14 @@ impl<'a> Weaver<'a> {
     pub fn read(&self, slot: u32, key: &[u8]) -> Result<Vec<u8>> {
         let reply = self.device.transact(READ, &ask_value(slot, key)).with_context(|| format!("read slot {slot} of the weaver"))?;
         value(&mut reply.read())
+    }
+
+    /// Overwrite `slot` with `value` behind `key`. The slot's former contents
+    /// are destroyed for good; a later `read` returns the value only for
+    /// this key. A wrong write is counted by the secure element's throttle.
+    pub fn write(&self, slot: u32, key: &[u8], value: &[u8]) -> Result<()> {
+        let reply = self.device.transact(WRITE, &ask_write(slot, key, value)).with_context(|| format!("write slot {slot} of the weaver"))?;
+        written(&mut reply.read())
     }
 }
 
@@ -211,6 +236,29 @@ mod tests {
         assert_eq!(told(&kept_back(29_001, READ_INCORRECT_KEY)), half_a_minute, "a wrong key that earned a wait");
         assert_eq!(told(&kept_back(5_000, READ_THROTTLE)), Some(Refused::HoldingOff(Some(Duration::from_secs(5)))));
         assert_eq!(told(&kept_back(0, 1)), None, "a read that failed is no refusal of the key");
+    }
+
+    #[test]
+    fn a_write_asks_the_slot_by_number_with_the_key_and_value() {
+        let call = ask_write(5, &[7; 16], &[0xAB; 16]);
+        let mut r = Reader::new(call.bytes());
+        r.i32().unwrap();
+        r.i32().unwrap();
+        r.i32().unwrap();
+        assert_eq!(r.string().unwrap(), INTERFACE);
+        assert_eq!(r.i32().unwrap(), 5);
+        assert_eq!(r.blob().unwrap(), vec![7; 16]);
+        assert_eq!(r.blob().unwrap(), vec![0xAB; 16]);
+        assert_eq!(r.here(), call.bytes().len());
+    }
+
+    #[test]
+    fn a_write_needs_nothing_back_but_whether_it_went_through() {
+        let mut ok = Parcel::default();
+        ok.i32(0);
+        written(&mut Reader::new(ok.bytes())).unwrap();
+        let bad = refused(1);
+        assert!(written(&mut Reader::new(&bad)).is_err());
     }
 
     #[test]

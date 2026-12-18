@@ -942,7 +942,7 @@ pub fn failure(l: Lang, f: &Failure, source: Source) -> (String, Option<String>)
                 (Trouble::Older, _) => failed::OLDER,
                 (Trouble::NoSpace, _) => failed::NO_SPACE,
                 (Trouble::Transfer, Source::Computer | Source::Rescue) => failed::TRANSFER_CABLE,
-                (Trouble::Transfer, Source::File(Place::Storage) | Source::Opened { drive: false } | Source::Asked { .. }) => failed::TRANSFER,
+                (Trouble::Transfer, Source::File(Place::Storage | Place::Card) | Source::Opened { drive: false } | Source::Asked { .. }) => failed::TRANSFER,
                 (Trouble::Transfer, Source::File(Place::UsbDrive) | Source::Opened { drive: true }) => failed::TRANSFER_DRIVE,
                 (Trouble::Write, _) => failed::WRITE,
                 (Trouble::Verify, _) => failed::VERIFY,
@@ -1127,6 +1127,11 @@ pub fn term_end(l: Lang, end: &TermEnd) -> String {
 /// names it.
 pub fn storage_name(l: Lang) -> &'static str {
     l.pick(texts::transfer::STORAGE_NAME)
+}
+
+/// What a computer is told a card in the phone's own slot is called.
+pub fn card_name(l: Lang) -> &'static str {
+    l.pick(texts::transfer::CARD_NAME)
 }
 
 /// File transfer kept internal storage from work that needed it back, as

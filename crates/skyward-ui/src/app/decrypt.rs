@@ -232,7 +232,7 @@ impl App {
     }
 
     /// Open the data partition, the decrypt page saying so meanwhile.
-    pub(super) fn open_data(&mut self) -> Vec<Effect> {
+    pub fn open_data(&mut self) -> Vec<Effect> {
         self.state.data = Data::Opening;
         self.refresh();
         vec![Effect::OpenData]

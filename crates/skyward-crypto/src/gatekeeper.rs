@@ -31,6 +31,8 @@ const INSTANCE: &str = "default";
 /// The method that checks a credential, as each kind numbers its methods.
 const VERIFY: u32 = 4;
 const HARDWARE_VERIFY: u32 = 2;
+/// The method that writes a credential, as the older kind numbers it.
+const HARDWARE_ENROLL: u32 = 1;
 
 /// How the older kind answers.
 const RIGHT: i32 = 0;
@@ -115,6 +117,10 @@ fn ask_hardware(slot: u32, enrolled: &[u8], password: &[u8]) -> Message {
     call
 }
 
+/// The call that has the older kind write `desired` at `slot`, the phone
+/// holding nothing there before it: the handle it holds now and the
+/// password that goes with it are given empty, which is how a slot it has
+/// never seen is filled.
 /// What the older kind answered: the note it wrote for a right answer.
 fn hardware_note(read: &mut Answer) -> Result<Token> {
     read.status().context("have the secure world check the credential")?;
@@ -143,7 +149,24 @@ fn took(answer: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The phone's credential service, as this program talks to it.
+/// The code an answer carries and the run of bytes in it: what the older
+/// kind writes as a 24-byte answer, whether to an enrollment or a check.
+fn answer(bytes: &[u8]) -> Result<(i32, Vec<u8>)> {
+    let mut read = Answer::new(bytes);
+    read.status().context("whether the call was taken")?;
+    let answered = read.pointed().context("what the call came to")?;
+    if answered.len() < ANSWER_BYTES {
+        bail!("the secure world answered {} bytes, and one of its answers is {ANSWER_BYTES}", answered.len());
+    }
+    let code = i32::from_le_bytes(answered[0..4].try_into().expect("four bytes"));
+    let length = u32::from_le_bytes(answered[NOTE_LENGTH].try_into().expect("four bytes"));
+    let held = match length {
+        0 => Vec::new(),
+        _ => read.pointed().context("the run of bytes the answer carries")?.to_vec(),
+    };
+    Ok((code, held))
+}
+
 #[cfg(target_os = "android")]
 pub enum Gatekeeper<'a> {
     Newer(skyward_binder::driver::Handle<'a>),
@@ -158,7 +181,17 @@ impl<'a> Gatekeeper<'a> {
     pub fn open(binder: &'a skyward_binder::driver::Binder, hardware: &'a skyward_binder::driver::Binder) -> Result<Gatekeeper<'a>> {
         use skyward_binder::{hidl, service};
         let not_running = |name: &str| format!("{name} is not running; the phone's credential service has to be started first");
-        if service::declared(binder, SERVICE)? {
+        // A recovery may run with no directory of the newer kind at all: one
+        // whose own init mounted none of the driver never had one, and a
+        // phone whose credential service is of the older kind does not need
+        // it. A directory that is not there describes nothing, which leaves
+        // the older kind to be reached over the other driver.
+        let newer = match service::declared(binder, SERVICE) {
+            Ok(described) => described,
+            Err(e) if skyward_binder::driver::unreached(&e) => false,
+            Err(e) => return Err(e),
+        };
+        if newer {
             let device = service::find(binder, SERVICE)?.with_context(|| not_running(SERVICE))?;
             return Ok(Gatekeeper::Newer(device));
         }
@@ -174,6 +207,43 @@ impl<'a> Gatekeeper<'a> {
             Gatekeeper::Older(device) => skyward_binder::hidl::describes(device),
         }
     }
+
+/// Report what the older kind answers to an enrollment of a password of
+/// the program's own at `slot`, and to checks of it back as the bytes
+/// were written and hashed the way the framework hashes them. No user's
+/// credential is touched and no slot that holds one is used.
+///
+/// The two calls carry their arguments differently, which the phone's own
+/// service tells by refusing a call with the wrong count: `enroll` takes
+/// the uid and three runs of bytes, `verify` the uid, a challenge and two.
+pub fn rehearse(&self, slot: u32, password: &[u8]) -> Result<String> {
+    let Gatekeeper::Older(device) = self else {
+        bail!("only the older kind's calls are rehearsed here, and this phone serves the newer kind")
+    };
+    let mut report = String::new();
+    let mut enroll = Message::call(HARDWARE_SERVICE);
+    enroll.u32(slot);
+    enroll.bytes(&[]);
+    enroll.bytes(&[]);
+    enroll.bytes(password);
+    let reply = device.transact(HARDWARE_ENROLL, &enroll).context("write a password of the program's own")?;
+    let (code, handle) = answer(reply.bytes()).context("read what the enrollment came to")?;
+    report.push_str(&format!("the enrollment answered {code}, writing {} bytes\n", handle.len()));
+    if code != 0 {
+        return Ok(report);
+    }
+    for (what, given) in [("as written", password.to_vec()), ("hashed", crate::user::gatekeeper_password(password))] {
+        let mut check = Message::call(HARDWARE_SERVICE);
+        check.u32(slot);
+        check.u64(0);
+        check.bytes(&handle);
+        check.bytes(&given);
+        let reply = device.transact(HARDWARE_VERIFY, &check).context("check the password back")?;
+        let (code, _) = answer(reply.bytes()).context("read what the check came to")?;
+        report.push_str(&format!("checked back {what}: {code}\n"));
+    }
+    Ok(report)
+}
 
     /// Which version of its interface the newer kind serves, which it
     /// answers only once it has taken the call as one for that interface.

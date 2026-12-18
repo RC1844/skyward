@@ -12,7 +12,10 @@ use std::path::Path;
 
 /// The key service, and the packages whose services it serves besides: it
 /// is one program behind them all.
-const KEYS: &str = "android.hardware.security.keymint.IKeyMintDevice/default";
+/// The key service of the newer kind and of the older, by package and
+/// interface: a phone of Android 11 and older carries the older one.
+const KEYMINT: (&str, &str) = ("android.hardware.security.keymint", "IKeyMintDevice");
+const KEYMASTER: (&str, &str) = ("android.hardware.keymaster", "IKeymasterDevice");
 const KEY_PACKAGES: [&str; 3] = ["android.hardware.security.keymint", "android.hardware.security.secureclock", "android.hardware.security.sharedsecret"];
 
 /// The credential service and the boot control, each by its package and
@@ -75,7 +78,10 @@ const WEAVERS: [(&str, Through, Option<Driver>); 3] = [
 /// of their files: the one that registers the listeners the secure world
 /// calls back through, with the property it sets once they are registered,
 /// and the ones the secure world's apps are opened through.
-const LISTENERS: &str = "qseecomd";
+/// The programs a phone's secure world is reached through, one on each
+/// platform that has one: Qualcomm's qseecomd, and MediaTek's teei_daemon,
+/// which the hardware services of the older kind on its phones go through.
+const LISTENERS: [&str; 2] = ["qseecomd", "teei_daemon"];
 const LISTENERS_READY: &str = "vendor.sys.listeners.registered";
 const OPENERS: [&str; 2] = ["ssgtzd", "hlosminkdaemon"];
 
@@ -170,8 +176,16 @@ enum Ready {
 pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
     let mut out = Vec::new();
     let start = |out: &mut Vec<Step>, started: Started| out.push(Step::Start(Box::new(started)));
-    if let Some(listeners) = named(phone, LISTENERS)? {
-        start(&mut out, started(phone, listeners, Ready::Property(LISTENERS_READY), Vec::new()));
+    for listener in LISTENERS {
+        if let Some(program) = named(phone, listener)? {
+            // The first says it is ready with a property of its own; the
+            // other takes calls as it starts.
+            let ready = match listener == "qseecomd" {
+                true => Ready::Property(LISTENERS_READY),
+                false => Ready::Nothing,
+            };
+            start(&mut out, started(phone, program, ready, Vec::new()));
+        }
     }
     for opener in OPENERS {
         if let Some(program) = named(phone, opener)? {
@@ -179,14 +193,14 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
         }
     }
 
-    ensure!(described(phone, Kind::Aidl, KEYS).is_some(), "the phone describes no {KEYS}");
-    let keys = behind(phone, "the key service", KEYS, |file| file.contains("keymint") && !file.contains("strongbox"))?;
-    let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
-    start(&mut out, started(phone, keys, Ready::Service(KEYS.into()), besides(phone, keys, KEYS, with_keys)));
-
+    // The older hardware services register with the directory for them, and
+    // a program that finds none stops by itself: the directory starts first,
+    // before the key service and the credential service that register there.
     let (credentials, credentials_kind) = offered(phone, CREDENTIALS).context("the phone describes no credential service")?;
-    let (boot, boot_kind) = offered(phone, BOOT).context("the phone describes no boot control")?;
-    if credentials_kind == Kind::Hidl || boot_kind == Kind::Hidl {
+    // A phone with no slots has nothing for a boot control to act on, and a
+    // recovery of one carries none: the steps go on without it.
+    let boot = offered(phone, BOOT);
+    if credentials_kind == Kind::Hidl || boot.as_ref().is_some_and(|(_, kind)| *kind == Kind::Hidl) {
         let directory = phone
             .programs
             .iter()
@@ -194,6 +208,25 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
             .context("the phone has hardware services of the older kind, and no directory for them among the programs its scripts name")?;
         start(&mut out, started(phone, directory, Ready::Property(HARDWARE_DIRECTORY_READY), Vec::new()));
     }
+    // The phone's key service: the newer kind where it has it, and the older
+    // at the highest version it describes, as its credential service is
+    // found. A phone of Android 11 and older describes the older one only.
+    let keys = offered(phone, KEYMINT).or_else(|| offered(phone, KEYMASTER));
+    let (keys, keys_kind) = keys.context("the phone describes no key service")?;
+    let keys_program = behind(phone, "the key service", &keys, |file| (file.contains("keymint") || file.contains("keymaster")) && !file.starts_with("wait_"))?;
+    let with_keys = |d: &Described| d.instance == INSTANCE && KEY_PACKAGES.contains(&d.package.as_str());
+    let keys_ready = match keys_kind {
+        Kind::Aidl => Ready::Service(keys.clone()),
+        Kind::Hidl => Ready::HardwareService(keys.clone()),
+    };
+    let mut keys_step = started(phone, keys_program, keys_ready, besides(phone, keys_program, &keys, with_keys));
+    // Asked for by hand while the phone's own account for it is worked out:
+    // the key service is started as root, as this recovery starts it when
+    // its own account cannot open what it reaches the secure world through.
+    keys_step.service.user = Some("root".into());
+    keys_step.service.groups = vec!["root".into()];
+    start(&mut out, keys_step);
+
     let ready = |name: String, kind: Kind| match kind {
         Kind::Aidl => Ready::Service(name),
         Kind::Hidl => Ready::HardwareService(name),
@@ -207,9 +240,11 @@ pub fn steps(phone: &Phone) -> Result<Vec<Step>> {
         out.extend(weaver(phone)?);
     }
 
-    let program = behind(phone, "the boot control", &boot, |file| file.starts_with(BOOT.0))?;
-    let registers = besides(phone, program, &boot, alone);
-    start(&mut out, started(phone, program, ready(boot, boot_kind), registers));
+    if let Some((boot, boot_kind)) = boot {
+        let program = behind(phone, "the boot control", &boot, |file| file.starts_with(BOOT.0))?;
+        let registers = besides(phone, program, &boot, alone);
+        start(&mut out, started(phone, program, ready(boot, boot_kind), registers));
+    }
     Ok(out)
 }
 

@@ -455,6 +455,40 @@ pub fn installed_props(slot: Slot) -> Result<HashMap<String, String>> {
     Ok(props)
 }
 
+/// The installed system's build properties, read from the partitions
+/// mounted where the phone's own table puts them. A phone that is not A/B
+/// has no super to map its partitions out of, and its system partition is
+/// mounted beside the recovery's own rather than over it, so each partition
+/// is read at the root of where it is mounted.
+pub fn installed_props_at(mounts: &[(String, PathBuf)]) -> Result<HashMap<String, String>> {
+    let mut parts: Vec<(&str, &Path)> = mounts.iter().map(|(name, at)| (name.as_str(), at.as_path())).collect();
+    parts.sort_by_key(|(name, _)| PROP_ORDER.iter().position(|b| b == name).unwrap_or(PROP_ORDER.len()));
+    let mut props: HashMap<String, String> = skyward_sys::props(BOOT_PROPS).into_iter().collect();
+    for (name, at) in parts {
+        for file in prop_files(name) {
+            let path = at.join(file);
+            match fs::metadata(&path) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).with_context(|| format!("stat {}", path.display())),
+                Ok(_) => {}
+            }
+            rsproperties::load_properties_from_file(&path, None, "u:r:init:s0", &mut props)
+                .with_context(|| format!("read {}", path.display()))?;
+        }
+    }
+    Ok(props)
+}
+
+/// The files a partition keeps its properties in, the first that is there
+/// being the one it is read from: init reads the system partition's
+/// build.prop first at boot, and the vendor's after it.
+fn prop_files(name: &str) -> &'static [&'static str] {
+    match name {
+        "system" => &["build.prop", "system/build.prop"],
+        "vendor" => &["build.prop", "etc/build.prop"],
+        _ => &["etc/build.prop", "build.prop"],
+    }
+}
 fn read(path: impl AsRef<Path>) -> Result<String> {
     let p = path.as_ref();
     Ok(fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?.trim().to_string())

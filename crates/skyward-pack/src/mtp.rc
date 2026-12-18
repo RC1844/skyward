@@ -1,15 +1,31 @@
 # File transfer: an MTP function, beside adb while adb is on and alone
-# while it is off. Skyward serves the function itself; once it has written
-# the descriptors it sets sys.usb.ffs.mtp.ready, and init binds the
-# function, beside adbd's once adbd is ready too.
+# while it is off. The phone's kernel carries a function of its own for it,
+# which moves an object's data itself and leaves the commands to Skyward: the
+# recovery opens /dev/mtp_usb, sets sys.usb.mtp.ready, and init binds that
+# function. Where a kernel carries no such function, Skyward serves the one
+# whose descriptors it writes, and sets sys.usb.ffs.mtp.ready for init to
+# bind that one instead.
 on fs && property:sys.usb.configfs=1
     mkdir /config/usb_gadget/g1/functions/ffs.mtp
+    mkdir /config/usb_gadget/g1/functions/mtp.gs0
     mkdir /dev/usb-ffs/mtp 0770 root root
     mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=0,gid=0
 
 on property:sys.usb.config=mtp,adb && property:sys.usb.config_disable=0
     start adbd
 
+# The kernel's own function, once the recovery has opened it.
+on property:sys.usb.config=mtp,adb && property:sys.usb.ffs.ready=1 && property:sys.usb.mtp.ready=1 && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/idProduct 0x4EE2
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp_adb"
+    symlink /config/usb_gadget/g1/functions/mtp.gs0 /config/usb_gadget/g1/configs/b.1/f1
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f2
+    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+    setprop sys.usb.state ${sys.usb.config}
+
+# The function whose descriptors the recovery writes, where the kernel's
+# carries none: once they are written it sets sys.usb.ffs.mtp.ready, and
+# with adbd ready too, init binds the two together.
 on property:sys.usb.config=mtp,adb && property:sys.usb.ffs.ready=1 && property:sys.usb.ffs.mtp.ready=1 && property:sys.usb.configfs=1
     write /config/usb_gadget/g1/idProduct 0x4EE2
     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp_adb"
@@ -18,6 +34,16 @@ on property:sys.usb.config=mtp,adb && property:sys.usb.ffs.ready=1 && property:s
     write /config/usb_gadget/g1/UDC ${sys.usb.controller}
     setprop sys.usb.state ${sys.usb.config}
 
+# Alone, with adb off, on the kernel's own function the recovery opened.
+on property:sys.usb.config=mtp && property:sys.usb.mtp.ready=1 && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/idProduct 0x4EE1
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp"
+    symlink /config/usb_gadget/g1/functions/mtp.gs0 /config/usb_gadget/g1/configs/b.1/f1
+    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+    setprop sys.usb.state ${sys.usb.config}
+
+# Alone, and where the kernel's function carries none: the one whose
+# descriptors the recovery writes.
 on property:sys.usb.config=mtp && property:sys.usb.ffs.mtp.ready=1 && property:sys.usb.configfs=1
     write /config/usb_gadget/g1/idProduct 0x4EE1
     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp"
@@ -25,6 +51,8 @@ on property:sys.usb.config=mtp && property:sys.usb.ffs.mtp.ready=1 && property:s
     write /config/usb_gadget/g1/UDC ${sys.usb.controller}
     setprop sys.usb.state ${sys.usb.config}
 
-# The stock rules take the first function off; this takes the second.
+# The stock rules take the first function off; this takes the second. adbd
+# is left running: the function it serves comes back as the port is set up
+# again, and its endpoint is written anew by the adbd that kept waiting.
 on property:sys.usb.config=none && property:sys.usb.configfs=1
     rm /config/usb_gadget/g1/configs/b.1/f2

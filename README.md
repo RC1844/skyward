@@ -116,8 +116,13 @@ waits to be merged, super and the logical partitions in it are not flashed.
 ### 🚧 Under construction
 
 These images are built from each phone's stock firmware and have not been tried
-on the phone. They set up the screen, touch, Wi-Fi and vibration. The programs that
-decrypting the data partition takes are read on the phone from the installed
+on the phone. They set up the screen, touch, Wi-Fi and vibration. The Redmi Note 8
+Pro ships no full update package this build can take a recovery partition out of:
+its image is packed from the stock recovery the phone's firmware carries, given to
+the packer as a file.
+
+The programs that decrypting the data partition takes are read on the phone from
+the installed
 system's own init scripts and service descriptions; what is read has been checked
 against each model's stock firmware, and how those programs run on these models has
 not been verified.
@@ -142,6 +147,7 @@ not been verified.
 | 🚧 REDMI K90 Ultra | `warsaw` | OS3.0.309.0.WHPCNXM (Android 16) |
 | 🚧 REDMI K100 Pro | `athens` | OS4.0.4.0.XPICNXM (Android 17) |
 | 🚧 REDMI K100 Pro Max | `songyuan` | OS4.0.4.0.XGNCNXM (Android 17) |
+| 🚧 Redmi Note 8 Pro | `begonia` | V12.5.6.0.RGGCNXM (Android 11) |
 
 ## Installing Skyward
 

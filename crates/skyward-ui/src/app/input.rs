@@ -5,9 +5,14 @@ use super::*;
 
 impl App {
     pub fn touch(&mut self, mut ev: Touch, f: &Fonts, now: u64) -> Vec<Effect> {
-        // A finger on the dark panel lights nothing, as on the phone's own
-        // system, where the power key lights it.
+        // A finger landing on the dark panel lights it, as the power key does,
+        // and does nothing else until it lifts: the panel rests with its
+        // controller, so a finger that lands on it is heard as it comes back.
         if !self.display_on {
+            if matches!(ev, Touch::Down(..)) {
+                self.wake(now);
+                self.drag = Drag::Waking;
+            }
             return Vec::new();
         }
         let finger = ev.finger();

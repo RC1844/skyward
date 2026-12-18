@@ -175,8 +175,13 @@ pub struct State {
     /// The USB drive plugged in, as the runtime last found it, and the
     /// folder of it a file to install is chosen in, its path from the top
     /// of the drive.
-    pub usb_drive: Option<UsbDrive>,
+    pub usb_drive: Option<Removable>,
     pub drive: Folder,
+    /// The card in the phone's own slot, as the runtime last found it, and
+    /// the folder of it a file to install is chosen in, its path from the top
+    /// of the card.
+    pub card: Option<Removable>,
+    pub card_folder: Folder,
     /// The entry the file page describes.
     pub file: Option<FileRow>,
     pub fastboot: Fastboot,
@@ -336,6 +341,8 @@ impl Default for State {
             storage: Folder::new(""),
             usb_drive: None,
             drive: Folder::new(""),
+            card: None,
+            card_folder: Folder::new(""),
             file: None,
             fastboot: Fastboot { running: false, link: UsbLink::Unplugged },
             erase: Erase::default(),
@@ -467,6 +474,7 @@ impl State {
             Screen::Files => &self.files,
             Screen::Choose(Place::Storage) => &self.storage,
             Screen::Choose(Place::UsbDrive) => &self.drive,
+            Screen::Choose(Place::Card) => &self.card_folder,
             other => unreachable!("{other:?} lists no folder"),
         }
     }
@@ -476,6 +484,7 @@ impl State {
             Screen::Files => &mut self.files,
             Screen::Choose(Place::Storage) => &mut self.storage,
             Screen::Choose(Place::UsbDrive) => &mut self.drive,
+            Screen::Choose(Place::Card) => &mut self.card_folder,
             other => unreachable!("{other:?} lists no folder"),
         }
     }
@@ -485,7 +494,8 @@ impl State {
     pub fn place_open(&self, place: Place) -> bool {
         match place {
             Place::Storage => self.data.storage_open(),
-            Place::UsbDrive => self.usb_drive == Some(UsbDrive::Shown),
+            Place::UsbDrive => self.usb_drive == Some(Removable::Shown),
+            Place::Card => self.card == Some(Removable::Shown),
         }
     }
 

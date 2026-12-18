@@ -2,11 +2,11 @@
 //! own, so the screen keeps up: the keys come from the secure world, and
 //! what a user enters at their screen lock is checked slowly on purpose.
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use skyward_binder::driver::Binder;
 use skyward_crypto::data::{self, Closed, Opening};
-use skyward_crypto::keymint::KeyMint;
 use skyward_crypto::refused::Refused;
+use skyward_crypto::Service;
 use skyward_sys::worker::Worker;
 use std::fs;
 use std::io::ErrorKind;
@@ -73,15 +73,46 @@ impl Decryptor {
 /// give the users of `closed` whose own files are still closed, or why
 /// those of `user` did not open.
 fn unlock(closed: &[Closed], user: u32, credential: &[u8]) -> Result<Vec<Closed>, NotOpened> {
-    let done = (|| {
+    let done = (|| -> Result<Vec<Closed>> {
+        // The opening ran on its own thread and put the keys for the
+        // partition into that thread's keyring. This work runs on another
+        // thread, whose keyring holds none, so the files whose names were
+        // plain over there still read as scrambled here. Let the keys in
+        // again before looking for the user's key: the open is idempotent
+        // and skips the mount, which is already in place.
+        with_data_keys(data::open_without_credential).map_err(|why| anyhow!("{why}"))?;
         let binder = Binder::open()?;
-        let service = KeyMint::open(&binder)?;
+        // The older key service answers over the driver the hardware
+        // services talk over, the newer one over the other: whichever the
+        // phone serves.
+        let hardware = Binder::hardware()?;
+        let service = match Service::open(&binder) {
+            Ok(service) => service,
+            Err(newer) => Service::open_hardware(&hardware).map_err(|older| older.context(format!("the newer key service did not answer: {newer:#}")))?,
+        };
         data::unlock(&service, closed, user, credential)
     })();
     done.map_err(|e| match Refused::told_by(&e) {
         Some(how) => NotOpened::Refused { how, at: boottime_ms() },
         None => NotOpened::Failed(format!("{e:#}")),
     })
+}
+
+/// Do `work` with the phone's key service, reached afresh for it, and say
+/// why it failed in words for the page.
+pub fn with_key_service<T>(work: impl FnOnce(&Service) -> Result<T>) -> Result<T, String> {
+    let done = (|| {
+        let binder = Binder::open()?;
+        // The older key service answers over the driver the hardware services
+        // talk over, the newer one over the other: whichever the phone serves.
+        let hardware = Binder::hardware()?;
+        let service = match Service::open(&binder) {
+            Ok(service) => service,
+            Err(newer) => Service::open_hardware(&hardware).map_err(|older| older.context(format!("the newer key service did not answer: {newer:#}")))?,
+        };
+        work(&service)
+    })();
+    done.map_err(|e| format!("{e:#}"))
 }
 
 /// Milliseconds on the clock that goes on while the phone sleeps, as the
@@ -134,13 +165,19 @@ pub fn held_off(user: u32) -> Result<Option<u64>> {
 /// partition encrypted, and nothing where it has not, so that a partition
 /// kept as the plain filesystem it is opens on a phone whose key service
 /// does not start. Says why it failed in words for the page.
-pub fn with_data_keys<T>(work: impl FnOnce(Option<&KeyMint>) -> Result<T>) -> Result<T, String> {
+pub fn with_data_keys<T>(work: impl FnOnce(Option<&Service>) -> Result<T>) -> Result<T, String> {
     let done = (|| {
         if !data::keyed()? {
             return work(None);
         }
         let binder = Binder::open()?;
-        let service = KeyMint::open(&binder)?;
+        // The older key service answers over the driver the hardware services
+        // talk over, the newer one over the other: whichever the phone serves.
+        let hardware = Binder::hardware()?;
+        let service = match Service::open(&binder) {
+            Ok(service) => service,
+            Err(newer) => Service::open_hardware(&hardware).map_err(|older| older.context(format!("the newer key service did not answer: {newer:#}")))?,
+        };
         work(Some(&service))
     })();
     done.map_err(|e| format!("{e:#}"))

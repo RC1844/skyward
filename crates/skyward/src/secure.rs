@@ -171,6 +171,11 @@ fn bundle(name: &str) -> Result<Option<PathBuf>> {
     if skyward_block::mount::is_mount_point(&at)? {
         return Ok(Some(at));
     }
+    // A phone whose system keeps its bundles opened where they are has the
+    // folder itself, with the files inside it, and no bundle to open.
+    if let Some(opened) = BUNDLE_DIRS.iter().map(|d| Path::new(d).join(name)).find(|p| p.is_dir()) {
+        return Ok(Some(opened));
+    }
     let Some(file) = BUNDLE_DIRS.iter().map(|d| Path::new(d).join(format!("{name}.apex"))).find(|p| p.is_file()) else {
         return Ok(None);
     };
@@ -237,9 +242,20 @@ pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
     // The first it does not know described settles that it starts again.
     let mut unknown = false;
     for name in wanted {
-        if !skyward_binder::service::declared(&binder, name).with_context(|| format!("ask the service directory whether it knows {name} described"))? {
-            unknown = true;
-            break;
+        match skyward_binder::service::declared(&binder, name) {
+            Ok(true) => {}
+            Ok(false) => {
+                unknown = true;
+                break;
+            }
+            // A directory that is not there knows nothing to be started
+            // again: a recovery may run without one, as its own init mounts
+            // none of the driver, and what registers with the hardware
+            // services' own directory does not need it.
+            Err(e) => {
+                skyward_sys::kmsg(&format!("the service directory is not there, so {name} is not asked of it: {e:#}"))?;
+                break;
+            }
         }
     }
     if unknown || rewritten > 0 {

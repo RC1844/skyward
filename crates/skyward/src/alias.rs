@@ -39,14 +39,12 @@ pub fn link(link: &str, target: &Path) -> Result<()> {
 pub const SYSTEM: &str = "/system_installed";
 
 /// Where Android names a card by its filesystem UUID, as in `/storage/829D-18FC`.
-#[allow(dead_code)] // used when the SD-card subsystem is ported
 pub fn card_storage(uuid: &str) -> String {
     format!("/storage/{uuid}")
 }
 
 /// Make the Android name for a card: `/storage/<UUID>` naming the card's
 /// mount point at `at`, creating `/storage` if need be.
-#[allow(dead_code)] // used when the SD-card subsystem is ported
 pub fn link_card(uuid: &str, at: &Path) -> Result<()> {
     std::fs::create_dir_all("/storage").context("make /storage")?;
     link(&card_storage(uuid), at)

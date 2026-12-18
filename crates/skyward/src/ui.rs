@@ -40,11 +40,11 @@ use skyward_ui::app::{
     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
     FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log, LogSources,
     Missing, MountFailure, NotUnlocked, Part, PartKind, PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target,
-    Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
+    Touch, Removable, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, CARD, USB_DRIVE,
 };
 use skyward_ui::fmt::TimeZone;
 use skyward_ui::settings::{Keeper, Kept};
-use skyward_ui::surface::kms::KmsSurface;
+use skyward_ui::display::Display;
 use skyward_ui::{Canvas, Fonts, Lang, Surface};
 use skyward_vab::{Merge, Standing};
 use std::collections::{BTreeSet, VecDeque};
@@ -94,10 +94,21 @@ struct Backlight {
 
 impl Backlight {
     fn open() -> Result<Self> {
-        let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
-            .context("read /sys/class/backlight")?
-            .map(|e| e.map(|e| e.path()))
-            .collect::<std::io::Result<_>>()?;
+        // A panel the display driver drives is a backlight of its own. A
+        // phone whose kernel drives the panel through the leds class, as
+        // MediaTek's kernels of the 4.14 era do, has no backlight class at
+        // all: its panel is the lcd-backlight led, and the range that led
+        // gives is the panel's own.
+        match fs::read_dir("/sys/class/backlight") {
+            Ok(dirs) => Self::of_panel(dirs),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::of_led(),
+            Err(e) => Err(e).context("read /sys/class/backlight"),
+        }
+    }
+
+    /// The backlight device, as the display driver makes them.
+    fn of_panel(dirs: std::fs::ReadDir) -> Result<Self> {
+        let mut dirs: Vec<PathBuf> = dirs.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>()?;
         dirs.sort();
         // Qualcomm panels expose panel0-backlight; take it when present.
         let dir = dirs
@@ -115,6 +126,24 @@ impl Backlight {
         };
         let top = normal_max(read("max_brightness")?)?;
         let level = read("brightness")?;
+        Ok(Backlight { path: dir.join("brightness"), top, level })
+    }
+
+    /// The panel as the leds class makes it, whose brightness is the whole
+    /// range the panel is driven at.
+    fn of_led() -> Result<Self> {
+        let dir = PathBuf::from("/sys/class/leds/lcd-backlight");
+        let read = |name: &str| -> Result<u32> {
+            fs::read_to_string(dir.join(name))
+                .with_context(|| format!("read {}/{name}", dir.display()))?
+                .trim()
+                .parse()
+                .with_context(|| format!("parse {name}"))
+        };
+        let top = read("max_brightness")?;
+        ensure!(top > 0, "{} drives the panel at no strength", dir.display());
+        let level = read("brightness")?;
+        eprintln!("backlight {} brightens with {level} of {top}", dir.display());
         Ok(Backlight { path: dir.join("brightness"), top, level })
     }
 
@@ -192,18 +221,19 @@ fn power(target: Target) -> Result<()> {
     })
 }
 
-/// File transfer: the service offering internal storage to a computer over
-/// USB, whether it offers the storage now, and the zone it tells the times
-/// of files in.
+/// File transfer: the service offering storage to a computer over USB,
+/// whether it offers storages now, and the zone it tells the times of files in.
 struct Transfer {
     service: skyward_mtp::Service,
-    offered: bool,
+    /// The roots the computer was given, in the order it was given them, and
+    /// none while it is given nothing.
+    offered: Vec<PathBuf>,
     zone: TimeZone,
 }
 
 impl Transfer {
     /// Serve file transfer; the port offers it from when it next rests.
-    fn start(cfg: &DeviceConfig, info: &skyward_info::DeviceInfo, zone: &TimeZone) -> Result<Transfer> {
+    fn start(cfg: &DeviceConfig, info: &skyward_info::DeviceInfo, zone: &TimeZone, tops: &[&Path]) -> Result<Transfer> {
         let device = skyward_mtp::Device {
             manufacturer: cfg.device.brand.clone(),
             model: info.model.clone(),
@@ -212,20 +242,53 @@ impl Transfer {
             name: info.model.clone(),
             battery: Box::new(|| skyward_info::battery_now().ok().flatten().map(|b| b.level)),
         };
-        let service = skyward_mtp::Service::start(device, zone.clone())?;
+        let description = |top: &&Path| -> String {
+            match *top == Path::new(CARD) {
+                true => skyward_ui::fmt::card_name(Lang::Hans).into(),
+                false => skyward_ui::fmt::storage_name(Lang::Hans).into(),
+            }
+        };
+        let storage = tops.iter().map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description: description(top), card: *top == Path::new(CARD) }).collect();
+        let service = skyward_mtp::Service::start(device, zone.clone(), storage)?;
         skyward_sys::usb::set_mtp(true);
-        Ok(Transfer { service, offered: false, zone: zone.clone() })
+        // `offered` starts empty even though the service was given `tops`:
+        // the card may not be mounted yet this early (the pages find it a
+        // few seconds in), and remounting it here would fail. Leaving it
+        // empty makes the first offer() see the card as newly offered and
+        // remount it writable once it really is there. The service already
+        // knows `tops`, so the computer still sees the storage from the
+        // first moment.
+        Ok(Transfer { service, offered: Vec::new(), zone: zone.clone() })
     }
 
-    /// Offer internal storage, named for the computer in `lang`, or take it
+    /// Offer the storage `top` names, for the computer in `lang`, or take it
     /// back. Once this returns, nothing the computer had under way in it
     /// goes on.
-    fn offer(&mut self, offer: bool, lang: Lang) -> Result<()> {
-        if offer != self.offered {
-            let description = skyward_ui::fmt::storage_name(lang).into();
-            let storage = offer.then(|| skyward_mtp::Storage { top: PathBuf::from(skyward_crypto::data::SDCARD), description });
+    fn offer(&mut self, tops: &[&Path], lang: Lang) -> Result<()> {
+        let same = tops.len() == self.offered.len() && tops.iter().zip(&self.offered).all(|(a, b)| *a == b.as_path());
+        if !same {
+            // The card is mounted read-only while the pages only read it: a
+            // computer that writes into it is given it writable, and it goes
+            // back to read-only when it lets it go.
+            let had = self.offered.iter().any(|p| p == Path::new(CARD));
+            let has = tops.iter().any(|p| *p == Path::new(CARD));
+            if has && !had {
+                skyward_block::mount::remount_writable(Path::new(CARD), true).context("make the card writable for the computer")?;
+            } else if had && !has {
+                let _ = skyward_block::mount::remount_writable(Path::new(CARD), false);
+            }
+            let description = |top: &&Path| -> String {
+                match *top == Path::new(CARD) {
+                    true => skyward_ui::fmt::card_name(lang).into(),
+                    false => skyward_ui::fmt::storage_name(lang).into(),
+                }
+            };
+            let storage: Vec<skyward_mtp::Storage> = tops
+                .iter()
+                .map(|top| skyward_mtp::Storage { top: top.to_path_buf(), description: description(top), card: *top == Path::new(CARD) })
+                .collect();
             self.service.offer(storage)?;
-            self.offered = offer;
+            self.offered = tops.iter().map(|p| p.to_path_buf()).collect();
         }
         Ok(())
     }
@@ -240,12 +303,39 @@ impl Transfer {
     }
 }
 
+/// What the computer is given when file transfer starts: the installed
+/// system's storage where it is open and the card beside it, and the card
+/// alone while data stays closed.
+fn offered_tops(app: &App) -> Vec<&'static Path> {
+    let mut tops = Vec::new();
+    // The card is named from the first moment, before the pages have found
+    // it: a computer that opens a session as the function is bound else
+    // finds a device with nothing in it, and gives up before the card is up.
+    if app.state.data.storage_open() {
+        tops.push(Path::new(skyward_crypto::data::SDCARD));
+    }
+    // The card is named from the first moment, before the pages have found
+    // it: a computer that opens a session as the function is bound else
+    // finds a device with nothing in it, and gives up before the card is up.
+    // One the phone does not have is taken back by offer_storage on the
+    // first turn, which knows from place_open whether a card showed.
+    tops.push(Path::new(CARD));
+    tops
+}
+
+/// Where the settings are kept: the folder the phone's configuration names,
+/// on a phone whose metadata partition holds no filesystem, and none where
+/// it names none.
+pub(crate) fn settings_place(cfg: &DeviceConfig) -> Option<&Path> {
+    cfg.settings.as_ref().map(|kept| Path::new(kept.path.as_str()))
+}
+
 /// Take internal storage back from file transfer, if it is on, before work
 /// that erases or rewrites the data partition, or installs; whether that
 /// work can start, which the page is told otherwise.
 fn withhold(transfer: &mut Option<Transfer>, app: &mut App, now: u64) -> Result<bool> {
     let Some(t) = transfer else { return Ok(true) };
-    match t.offer(false, app.state.lang) {
+    match t.offer(&[], app.state.lang) {
         Ok(()) => Ok(true),
         Err(e) => {
             skyward_sys::kmsg(&format!("file transfer kept internal storage: {e:#}"))?;
@@ -353,6 +443,7 @@ fn in_place(place: Place, path: &str) -> PathBuf {
     let top = match place {
         Place::Storage => Path::new(skyward_crypto::data::SDCARD),
         Place::UsbDrive => Path::new(USB_DRIVE),
+        Place::Card => Path::new(CARD),
     };
     if path.is_empty() {
         top.to_path_buf()
@@ -540,9 +631,9 @@ fn held(m: &skyward_backup::Manifest) -> Held {
 
 /// Look for backups in the places asked, the restore page showing what is
 /// found and saying why a place could not be looked in.
-fn find_backups(app: &mut App, storage: bool, usb: bool, now: u64) {
+fn find_backups(app: &mut App, storage: bool, usb: bool, card: bool, now: u64) {
     let mut found = Vec::new();
-    for (place, look) in [(Place::Storage, storage), (Place::UsbDrive, usb)] {
+    for (place, look) in [(Place::Storage, storage), (Place::UsbDrive, usb), (Place::Card, card)] {
         if look {
             match backups_at(place) {
                 Ok(mut there) => found.append(&mut there),
@@ -553,15 +644,22 @@ fn find_backups(app: &mut App, storage: bool, usb: bool, now: u64) {
     app.set_backups(found);
 }
 
-/// Change the backups kept in `place` as `change` does; a USB drive, shown
-/// read-only, is made writable for it and read-only again after.
+/// Change the backups kept in `place` as `change` does; a removable drive,
+/// shown read-only, is made writable for it and read-only again after.
 fn change_backups(place: Place, change: impl FnOnce() -> Result<()>) -> Result<()> {
-    let drive = Path::new(USB_DRIVE);
-    if place == Place::UsbDrive {
+    // A drive is shown read only, and made writable for what a change
+    // writes on it: the USB stick in the port, or the card in the slot.
+    let drive = Path::new(match place {
+        Place::UsbDrive => USB_DRIVE,
+        Place::Card => CARD,
+        Place::Storage => "",
+    });
+    let readonly = place.removable();
+    if readonly {
         skyward_block::mount::remount_writable(drive, true)?;
     }
     let changed = change();
-    if place == Place::UsbDrive {
+    if readonly {
         let read_only = skyward_block::mount::remount_writable(drive, false);
         changed?;
         return read_only;
@@ -625,28 +723,76 @@ fn unix_ms_now() -> Result<i64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH).context("the clock is before 1970")?.as_millis() as i64)
 }
 
-/// The USB drive plugged in, and whether it is shown at [`USB_DRIVE`] or
-/// why it could not be.
+/// A removable drive shown, and whether it is shown at its place or why it
+/// could not be.
 struct Plugged {
     drive: Drive,
     shown: Result<(), String>,
 }
 
-/// Look for the USB drive plugged in: one gone is taken away from where it
-/// was shown, even with files on it still open, and one found in two looks
-/// running is shown, the kernel having listed its partitions by then.
-/// `seen` is a drive found by the look before that is not shown yet. What
-/// the pages are told comes back when it changed.
-fn look_for_drive(plugged: &mut Option<Plugged>, seen: &mut Option<String>) -> Result<Option<Option<UsbDrive>>> {
-    let found = usb::drives()?.into_iter().find(Drive::ready);
+/// Look for the USB drive plugged into the port.
+fn look_for_drive(plugged: &mut Option<Plugged>, seen: &mut Option<String>) -> Result<Option<Option<Removable>>> {
+    look_for_removable(plugged, seen, usb::drives, USB_DRIVE, "USB drive")
+}
+
+/// Look for the card in the phone's own slot.
+fn look_for_card(plugged: &mut Option<Plugged>, seen: &mut Option<String>) -> Result<Option<Option<Removable>>> {
+    look_for_removable(plugged, seen, skyward_block::card::cards, CARD, "card")
+}
+
+/// The filesystem UUID a vfat card goes by, which Android names its mount
+/// point after (/storage/829D-18FC): read from the partition that holds it.
+fn card_uuid(drive: &Drive) -> Result<Option<String>> {
+    for (part, _) in &drive.parts {
+        let device = Path::new("/dev/block").join(part);
+        match skyward_block::probe::uuid(&device) {
+            Ok(Some(uuid)) => return Ok(Some(uuid)),
+            Ok(None) => {}
+            Err(_) => {}
+        }
+    }
+    Ok(None)
+}
+
+/// Take away the Android names of a card that is gone: every link in
+/// /storage that points at the card's mount point.
+fn unlink_card_aliases() {
+    let storage = Path::new("/storage");
+    let Ok(entries) = fs::read_dir(storage) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if fs::read_link(&path).is_ok_and(|target| target == Path::new(CARD)) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Look for a removable drive of the kind `find` gives: one gone is taken
+/// away from where it was shown, even with files on it still open, and one
+/// found in two looks running is shown, the kernel having listed its
+/// partitions by then. `seen` is a drive found by the look before that is
+/// not shown yet. What the pages are told comes back when it changed.
+fn look_for_removable(
+    plugged: &mut Option<Plugged>,
+    seen: &mut Option<String>,
+    find: impl Fn() -> Result<Vec<Drive>>,
+    at: &str,
+    what: &str,
+) -> Result<Option<Option<Removable>>> {
+    let found = find()?.into_iter().find(Drive::ready);
     if let Some(p) = plugged {
         if found.is_some_and(|d| d.disk == p.drive.disk) {
             return Ok(None);
         }
         if p.shown.is_ok() {
-            skyward_block::mount::umount_detach(Path::new(USB_DRIVE))?;
+            skyward_block::mount::umount_detach(Path::new(at))?;
         }
-        skyward_sys::kmsg(&format!("USB drive {} is gone", p.drive.disk))?;
+        // The name the card goes by goes with it: every /storage/<UUID> link
+        // that names the card's mount point is taken away.
+        if at == CARD {
+            unlink_card_aliases();
+        }
+        skyward_sys::kmsg(&format!("{what} {} is gone", p.drive.disk))?;
         *plugged = None;
         *seen = None;
         return Ok(Some(None));
@@ -659,19 +805,39 @@ fn look_for_drive(plugged: &mut Option<Plugged>, seen: &mut Option<String>) -> R
         *seen = Some(drive.disk.clone());
         return Ok(None);
     }
-    let shown = match usb::mount(&drive, Path::new(USB_DRIVE)) {
-        Ok((part, filesystem)) => {
-            skyward_sys::kmsg(&format!("USB drive {part} shown at {USB_DRIVE} as {filesystem}"))?;
-            Ok(())
-        }
-        Err(e) => {
-            skyward_sys::kmsg(&format!("USB drive {} not shown: {e:#}", drive.disk))?;
-            Err(format!("{e:#}"))
+    // A recovery started again finds the drive still shown where the run
+    // before left it, and mounting it anew would fail: it is taken as
+    // shown.
+    let shown = if skyward_block::mount::is_mount_point(Path::new(at))? {
+        skyward_sys::kmsg(&format!("{what} is shown still at {at}"))?;
+        Ok(())
+    } else {
+        match usb::show(&drive, Path::new(at), true) {
+            Ok((part, filesystem)) => {
+                skyward_sys::kmsg(&format!("{what} {part} shown at {at} as {filesystem}"))?;
+                Ok(())
+            }
+            Err(e) => {
+                skyward_sys::kmsg(&format!("{what} {} not shown: {e:#}", drive.disk))?;
+                Err(format!("{e:#}"))
+            }
         }
     };
+    // The card is named where Android keeps an external volume: /storage/
+    // <filesystem UUID>, not /sdcard which is the internal shared storage.
+    if at == CARD {
+        let uuid = match &shown {
+            Ok(()) => card_uuid(&drive).ok().flatten(),
+            Err(_) => None,
+        };
+        if let (Ok(()), Some(uuid)) = (&shown, &uuid) {
+            crate::alias::link_card(uuid, Path::new(at))?;
+        }
+    }
+
     let told = match &shown {
-        Ok(()) => UsbDrive::Shown,
-        Err(why) => UsbDrive::Unreadable(why.clone()),
+        Ok(()) => Removable::Shown,
+        Err(why) => Removable::Unreadable(why.clone()),
     };
     *plugged = Some(Plugged { drive, shown });
     *seen = None;
@@ -963,7 +1129,8 @@ enum Incoming {
     Arrived,
     Input(Event),
     Asked(Request),
-    Drive(Option<UsbDrive>),
+    Drive(Option<Removable>),
+    Card(Option<Removable>),
 }
 
 /// What a request on the recovery socket comes to. adbd asks for fastboot
@@ -1101,9 +1268,36 @@ fn read_folder(path: &Path) -> Result<Vec<FileRow>> {
 /// are started again from there whenever they end.
 fn read_mounts(services: &[Service]) -> Result<Vec<skyward_ui::app::MountRow>> {
     use skyward_ui::app::MountRow;
-    let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
-    let shown = skyward_vab::mounted_partitions(slot)?;
     let holders = skyward_block::mount::holders()?;
+    // A phone without slots mounts the partitions its own table names, each
+    // at the point the table gives it: those are what the page lists.
+    let Some(slot) = skyward_vab::current_slot()? else {
+        let mounts: Vec<(String, PathBuf)> = skyward_block::fstab::mountable()?
+            .into_iter()
+            .map(|e| (Path::new(&e.device).file_name().unwrap_or_default().to_string_lossy().into_owned(), skyward_block::fstab::mount_point(&e)))
+            .collect();
+        let props = skyward_info::installed_props_at(&mounts)?;
+        let services: Vec<&Service> = services.iter().filter(|s| s.runs_on(&props)).collect();
+        let mut rows = Vec::new();
+        for (name, point) in mounts {
+            let mounted = skyward_block::mount::is_mount_point(&point)?;
+            let mut using = BTreeSet::new();
+            if mounted {
+                let device = skyward_block::fstab::partition(&name)?;
+                if let Some(entry) = device {
+                    let path = skyward_block::fstab::device(&entry)?;
+                    using.extend(holders.get(&skyward_block::devnum(Path::new(&path))?).into_iter().flatten().cloned());
+                }
+                for s in services.iter().filter(|s| !s.oneshot && s.uses(&point)) {
+                    let program = Path::new(&s.path).file_name().with_context(|| format!("{} names no program", s.path))?;
+                    using.insert(program.to_string_lossy().into_owned());
+                }
+            }
+            rows.push(MountRow { base: name, point: point.display().to_string(), mounted, holders: using.into_iter().collect() });
+        }
+        return Ok(rows);
+    };
+    let shown = skyward_vab::mounted_partitions(slot)?;
     let props = skyward_info::installed_props(slot)?;
     let services: Vec<&Service> = services.iter().filter(|s| s.runs_on(&props)).collect();
     let mut rows = Vec::new();
@@ -1129,8 +1323,14 @@ fn read_mounts(services: &[Service]) -> Result<Vec<skyward_ui::app::MountRow>> {
     Ok(rows)
 }
 
+/// Take a partition of a phone without slots off the point its own table
+/// gives it.
+fn unmount_named(base: &str) -> Result<()> {
+    let entry = skyward_block::fstab::partition(base)?.with_context(|| format!("the phone's own table does not mount {base}"))?;
+    skyward_block::mount::umount(&skyward_block::fstab::mount_point(&entry))
+}
+
 /// What the phone's boot control holds of the slots, or why it cannot be
-/// asked.
 fn read_slots() -> Result<skyward_vab::BootSlots, String> {
     let read = || -> Result<skyward_vab::BootSlots> {
         let (binder, hardware) = (skyward_binder::driver::Binder::open()?, skyward_binder::driver::Binder::hardware()?);
@@ -1164,7 +1364,9 @@ fn set_slot(slot: skyward_vab::Slot) -> Result<skyward_vab::BootSlots, String> {
 /// and the booted slot's partitions come off.
 fn detach(services: Vec<Service>) -> Detach {
     Box::new(move || {
-        let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+        // A phone without slots keeps nothing in super that an install has
+        // to move off first.
+        let Some(slot) = skyward_vab::current_slot()? else { return Ok(()) };
         let mounted = skyward_vab::mounted_partitions(slot)?;
         let busy = services::pin(&services, &mounted)?;
         skyward_vab::release_partitions(slot, &busy)
@@ -1284,7 +1486,7 @@ struct Pages<'a> {
     info: skyward_info::DeviceInfo,
     unread: Untaken,
     fonts: Fonts,
-    surface: KmsSurface,
+    surface: Display,
     /// The frame last drawn.
     screen: Canvas,
     inputs: Inputs,
@@ -1356,6 +1558,10 @@ struct Pages<'a> {
     /// and the users whose own files are still closed once it is open.
     decryptor: Option<Decryptor>,
     closed: Vec<Closed>,
+    /// The data partition is encrypted and the pages came up on its decrypt
+    /// page, so opening it is started with the first turn rather than waiting
+    /// for a tap the owner would have no reason to make.
+    decrypt_at_start: bool,
     /// Work on whole partitions under way.
     part_worker: Option<partwork::Worker>,
     /// Copying, moving or deleting under way.
@@ -1391,9 +1597,12 @@ struct Pages<'a> {
     skyward_updater: Option<updates::Worker>,
     /// The terminal page's shell, from when the page first asks for one.
     shell: Option<pty::Shell>,
-    /// The USB drive plugged in, looked for each second.
+    /// The USB drive plugged in and the card in the phone's own slot, looked
+    /// for each second.
     plugged: Option<Plugged>,
     seen: Option<String>,
+    card_plugged: Option<Plugged>,
+    card_seen: Option<String>,
     drive_at: Instant,
 }
 
@@ -1425,7 +1634,7 @@ impl<'a> Pages<'a> {
             skyward_info::DeviceInfo::of_config(cfg, battery)
         });
         let fonts = Fonts::load(font, 0, mono)?;
-        let mut surface = KmsSurface::open("/dev/dri/card0")?;
+        let mut surface = Display::open()?;
         let (w, h) = surface.size();
         // A touch controller that follows the panel wakes as the panel goes
         // from rest to running, and at no other time. The recovery service
@@ -1438,7 +1647,7 @@ impl<'a> Pages<'a> {
             surface.present(&Canvas::new(w, h))?;
             surface.settle()?;
         }
-        eprintln!("display {}", surface.describe());
+        skyward_sys::kmsg(&format!("display {}", surface.describe()))?;
         let inputs = Inputs::open(w, h, cfg.touch.writes.clone())?;
         let started = Instant::now();
         let control = Control::open()?;
@@ -1458,7 +1667,7 @@ impl<'a> Pages<'a> {
                 None
             }
         };
-        let first = match &request.work {
+        let mut first = match &request.work {
             Work::Fastboot => Screen::Fastboot,
             Work::PromptWipeData => Screen::CantStart,
             Work::Unsupported(_) => Screen::Unhandled,
@@ -1477,6 +1686,24 @@ impl<'a> Pages<'a> {
             | Work::SwitchSystem { .. }
             | Work::SystemStopped => start,
         };
+        // A phone whose data partition is encrypted asks for its screen lock
+        // as it comes up, the way the phone's own recovery does: the owner
+        // sees the keypad at once instead of hunting for the decrypt page on
+        // the home screen. Whether the partition is encrypted is told by the
+        // phone's own table, which is there before /data is opened.
+        if matches!(request.work, Work::Menu | Work::Exit) && matches!(first, Screen::Home) {
+            match skyward_crypto::data::keyed() {
+                Ok(true) => {
+                    skyward_sys::kmsg("the data partition is encrypted: open on the decrypt page")?;
+                    first = Screen::Decrypt;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    let _ = skyward_sys::kmsg(&format!("cannot tell whether data is encrypted: {e:#}"));
+                }
+            }
+        }
+        let decrypt_at_start = first == Screen::Decrypt;
         let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
         app.set_screen_corners(cfg.display.corner_radius as f32);
         // The settings kept from the starts before, read before the port came
@@ -1484,7 +1711,9 @@ impl<'a> Pages<'a> {
         // starts with its switch and the time zone. The pages speak the
         // language chosen then, or else the one the system named with the
         // work it asks for, or the one the installed system is built to
-        // start in, or else the one they last spoke.
+        // start in, or else the one they last spoke. A phone whose metadata
+        // partition holds no filesystem keeps them in the folder its
+        // configuration names instead, which is where they were read from.
         if kept == Kept::Unreadable {
             missing.push(Missing::Settings);
         }
@@ -1537,7 +1766,7 @@ impl<'a> Pages<'a> {
         let port_at = Instant::now();
         let mut transfer: Option<Transfer> = None;
         if app.state.file_transfer {
-            match Transfer::start(cfg, &info, app.state.zone()) {
+            match Transfer::start(cfg, &info, app.state.zone(), &offered_tops(&app)) {
                 Ok(t) => transfer = Some(t),
                 Err(e) => {
                     skyward_sys::kmsg(&format!("file transfer did not start: {e:#}"))?;
@@ -1638,6 +1867,7 @@ impl<'a> Pages<'a> {
             rescue_erasing: false,
             decryptor: None,
             closed: Vec::new(),
+            decrypt_at_start,
             part_worker: None,
             worker: None,
             relabeler: None,
@@ -1657,6 +1887,8 @@ impl<'a> Pages<'a> {
             shell: None,
             plugged: None,
             seen: None,
+            card_plugged: None,
+            card_seen: None,
             drive_at: Instant::now(),
         })
     }
@@ -1666,6 +1898,14 @@ impl<'a> Pages<'a> {
     /// pages start from.
     fn begin(&mut self) -> Result<()> {
         let cfg = self.cfg;
+        // The decrypt page was chosen because the data partition is
+        // encrypted: start opening it now, so the screen lock's keypad shows
+        // without the owner having to find the page and ask again.
+        if self.decrypt_at_start && self.decryptor.is_none() {
+            skyward_sys::kmsg("opening the encrypted data partition as the pages come up")?;
+            self.app.open_data();
+            self.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
+        }
         match &self.request.work {
             Work::WipeData { reformat } => {
                 self.eraser = Some(factory_reset(&mut self.app, self.request.keep_memtag_mode, true, reformat.clone())?);
@@ -1712,7 +1952,7 @@ impl<'a> Pages<'a> {
                 self.part_worker = Some(partwork::Worker::start(partwork::Task::Disable { package_size: *package_size })?);
             }
             Work::UnshareBlocks => {
-                let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+                let slot = skyward_vab::current_slot()?.context("this phone keeps nothing in super to unshare")?;
                 self.app.part_work_started(PartKind::Unshare, true);
                 self.part_worker = Some(partwork::Worker::start(partwork::Task::Unshare { slot })?);
             }
@@ -1848,8 +2088,10 @@ impl<'a> Pages<'a> {
             self.asked = Some(Instant::now());
         }
         let mut drive_told = None;
+        let mut card_told = None;
         if self.drive_at.elapsed().as_secs() >= 1 {
             drive_told = look_for_drive(&mut self.plugged, &mut self.seen)?;
+            card_told = look_for_card(&mut self.card_plugged, &mut self.card_seen)?;
             self.drive_at = Instant::now();
         }
         self.installer_told(now)?;
@@ -1867,7 +2109,7 @@ impl<'a> Pages<'a> {
         self.skyward_told(now)?;
         self.decrypt_told(now)?;
         self.shell_told()?;
-        self.take_in(drive_told, now)?;
+        self.take_in(drive_told, card_told, now)?;
         self.offer_storage(now)
     }
 
@@ -2534,7 +2776,7 @@ impl Pages<'_> {
             return Ok(());
         }
         if let Some(due) = self.keeper.due(self.app.settings(), now) {
-            match settings::write(&due) {
+            match settings::write(settings_place(self.cfg), &due) {
                 Ok(()) => {
                     skyward_sys::kmsg("the settings are kept")?;
                     self.keeper.written(due);
@@ -2751,8 +2993,18 @@ impl Pages<'_> {
         let kept = match &mut self.transfer {
             Some(t) if !t.service.running() => Err(anyhow!("the file transfer service ended")),
             Some(t) => {
-                let offer = self.app.state.data.storage_open() && self.eraser.is_none() && self.installer.is_none();
-                t.offer(offer, self.app.state.lang).and_then(|()| {
+                // The installed system's storage where it is open, the card
+                // beside it when one is shown; a phone whose data partition
+                // stays closed has only the card to hand the computer.
+                let mut tops: Vec<&Path> = Vec::new();
+                if self.app.state.data.storage_open() {
+                    tops.push(Path::new(skyward_crypto::data::SDCARD));
+                }
+                if self.app.state.place_open(Place::Card) {
+                    tops.push(Path::new(CARD));
+                }
+                let offer = if self.eraser.is_none() && self.installer.is_none() { tops } else { Vec::new() };
+                t.offer(&offer, self.app.state.lang).and_then(|()| {
                     if &t.zone != self.app.state.zone() {
                         t.zone = self.app.state.zone().clone();
                         t.service.set_zone(t.zone.clone())?;
@@ -2782,7 +3034,7 @@ impl Pages<'_> {
     /// the recovery socket, each answered as the recovery stands when its
     /// turn comes, and touches and keys. What the pages ask for is done in
     /// the order they ask.
-    fn take_in(&mut self, drive_told: Option<Option<UsbDrive>>, now: u64) -> Result<()> {
+    fn take_in(&mut self, drive_told: Option<Option<Removable>>, card_told: Option<Option<Removable>>, now: u64) -> Result<()> {
         let requests = match &self.control {
             Some(c) => c.requests()?,
             None => Vec::new(),
@@ -2792,12 +3044,14 @@ impl Pages<'_> {
             .take()
             .into_iter()
             .chain(drive_told.map(Incoming::Drive))
+            .chain(card_told.map(Incoming::Card))
             .chain(requests.into_iter().map(Incoming::Asked))
             .chain(self.inputs.read()?.into_iter().map(Incoming::Input));
         for came in incoming {
             let effects = match came {
                 Incoming::Arrived => self.app.arrive(),
                 Incoming::Drive(drive) => self.app.set_usb_drive(drive),
+                Incoming::Card(card) => self.app.set_card(card),
                 Incoming::Asked(asked) => {
                     skyward_sys::kmsg(&format!("asked on the recovery socket: {asked:?}"))?;
                     answer(asked, self.fastboot)
@@ -2889,11 +3143,13 @@ impl Pages<'_> {
                 }
             }
             Effect::Flash { partition, place, pick } => {
-                let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
-                self.installer.as_ref().context("no installer holds an image")?.flash(partition, pick.slots(place, slot));
+                // A phone without slots has each partition once, where the
+                // pick means nothing.
+                let current = skyward_vab::current_slot()?.unwrap_or(skyward_vab::Slot::A);
+                self.installer.as_ref().context("no installer holds an image")?.flash(partition, pick.slots(place, current));
             }
-            Effect::Cancel => self.cancel_install(now)?,
             Effect::ReadMounts => self.app.set_mounts(self.mounts()),
+            Effect::Cancel => self.cancel_install(now)?,
             Effect::ReadSlots => self.app.set_boot_slots(read_slots()),
             Effect::SetSlot(slot) => self.app.slot_switched(set_slot(slot), now),
             Effect::ReadSystems => self.systems()?.send(systems::Task::Read),
@@ -2924,6 +3180,10 @@ impl Pages<'_> {
             }
             Effect::Unlock { user, code } => {
                 ensure!(self.decryptor.is_none(), "the data partition is being opened already");
+                // How much was entered and which kind of lock it is for,
+                // which says whether the page took the whole of it; nothing
+                // of what was entered goes to any log.
+                skyward_sys::kmsg(&format!("user {user}'s own files are asked to open with {} characters entered", code.chars().count()))?;
                 let job = decrypt::Job::Unlock { closed: self.closed.clone(), user, credential: code.into_bytes() };
                 self.decryptor = Some(Decryptor::start(job)?);
             }
@@ -2943,7 +3203,7 @@ impl Pages<'_> {
             Effect::Filesystem { name, action } => self.filesystem(&name, action, now)?,
             Effect::Backup { parts, place, compress, verify, name, note } => self.back_up(parts, place, compress, verify, (name, note), now)?,
             Effect::Restore { place, name, parts } => self.restore(place, &name, parts, now)?,
-            Effect::FindBackups { storage, usb } => find_backups(&mut self.app, storage, usb, now),
+            Effect::FindBackups { storage, usb, card } => find_backups(&mut self.app, storage, usb, card, now),
             Effect::DeleteBackup { place, name } => {
                 let deleted = delete_backup(place, &backups_in(place).join(&name)).map_err(|e| format!("{e:#}"));
                 return Ok(self.app.backup_deleted(deleted, now));
@@ -3088,15 +3348,23 @@ impl Pages<'_> {
             // A partition that will not mount, or is in use, is the
             // page's to report; the recovery carries on.
             Effect::Mount(base) => {
-                let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
-                if let Err(e) = skyward_vab::mount_one(slot, &base) {
+                let done = match skyward_vab::current_slot()? {
+                    Some(slot) => skyward_vab::mount_one(slot, &base).map(|_| ()),
+                    // A phone without slots mounts the partition its table names,
+                    // at the point the table gives it.
+                    None => skyward_block::fstab::mount(&base).map(|_| ()),
+                };
+                if let Err(e) = done {
                     self.app.mount_failed(MountFailure { mounting: true, base, detail: format!("{e:#}") });
                 }
                 self.app.set_mounts(self.mounts());
             }
             Effect::Unmount(base) => {
-                let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
-                if let Err(e) = skyward_vab::unmount_one(slot, &base) {
+                let done = match skyward_vab::current_slot()? {
+                    Some(slot) => skyward_vab::unmount_one(slot, &base),
+                    None => unmount_named(&base),
+                };
+                if let Err(e) = done {
                     self.app.mount_failed(MountFailure { mounting: false, base, detail: format!("{e:#}") });
                 }
                 self.app.set_mounts(self.mounts());
@@ -3309,7 +3577,7 @@ impl Pages<'_> {
     /// the page's to report, with what to do first.
     fn relabel(&mut self, now: u64) -> Result<()> {
         ensure!(self.relabeler.is_none(), "relabeling is under way already");
-        let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+        let slot = skyward_vab::current_slot()?;
         match relabel::rule_files(slot) {
             Ok(rules) => {
                 self.relabeler = Some(filework::Worker::start(filework::Task::Relabel { rules })?);
@@ -3382,7 +3650,11 @@ impl Pages<'_> {
             ownership,
             compress,
             verify,
-            remount: (place == Place::UsbDrive).then(|| PathBuf::from(USB_DRIVE)),
+            remount: match place {
+                Place::UsbDrive => Some(PathBuf::from(USB_DRIVE)),
+                Place::Card => Some(PathBuf::from(CARD)),
+                Place::Storage => None,
+            },
             made,
             device: self.cfg.device.codename.clone(),
             system: self.info.os_version.clone(),
@@ -3455,7 +3727,7 @@ impl Pages<'_> {
     /// boot.
     fn enter_recovery(&mut self) -> Result<()> {
         skyward_sys::usb::switch(skyward_sys::usb::resting(), USB_TIMEOUT)?;
-        let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+        let slot = skyward_vab::current_slot()?;
         crate::prepare(self.cfg, slot)?;
         self.read_at = Instant::now();
         read_details(self.cfg, &mut self.info, &mut self.unread.details, &mut self.app)?;
@@ -3472,7 +3744,7 @@ impl Pages<'_> {
     fn file_transfer(&mut self, on: bool, now: u64) -> Result<()> {
         let rests = !self.fastboot && !self.sideloading;
         match (on, self.transfer.take()) {
-            (true, None) => match Transfer::start(self.cfg, &self.info, self.app.state.zone()) {
+            (true, None) => match Transfer::start(self.cfg, &self.info, self.app.state.zone(), &offered_tops(&self.app)) {
                 Ok(t) => {
                     self.transfer = Some(t);
                     if rests

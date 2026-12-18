@@ -25,6 +25,14 @@ const FN_KEY_BLOB: &str = "keymaster_key_blob";
 const FN_SECDISCARDABLE: &str = "secdiscardable";
 const FN_STRETCHING: &str = "stretching";
 
+/// What the file that says how a key was stretched holds where nothing was
+/// stretched before it was wrapped: Android 10 and later write it for every
+/// key, and only an older one writes the scrypt it used there. The two
+/// words are the ones Android writes where nothing was stretched: one on
+/// the key for the files readable before a user signs in, the other on the
+/// key for the files that are the user's own.
+const NOT_STRETCHED: [&str; 2] = ["nopassword", "none"];
+
 /// SHA-512 of `data` behind a fixed prefix.
 pub fn hash_with_prefix(prefix: &[u8], data: &[u8]) -> Vec<u8> {
     let mut padded = prefix.to_vec();
@@ -70,7 +78,13 @@ impl StoredKey {
             bail!("{} is written in layout {}, Skyward reads layout {VERSION}", dir.display(), version.trim());
         }
         if dir.join(FN_STRETCHING).exists() {
-            bail!("{} was written by an Android too old for Skyward to read", dir.display());
+            let how = fs::read_to_string(dir.join(FN_STRETCHING)).with_context(|| format!("read {}", dir.join(FN_STRETCHING).display()))?;
+            // A key that was stretched before it was wrapped needs the
+            // stretch put back to find the binding, and Android stopped
+            // writing those after 9.
+            if !NOT_STRETCHED.contains(&how.trim()) {
+                bail!("{} was written by an Android too old for Skyward to read", dir.display());
+            }
         }
         let secdiscardable_hash = match dir.join(FN_SECDISCARDABLE).exists() {
             true => hash_with_prefix(SECDISCARDABLE_PREFIX, &read(FN_SECDISCARDABLE)?),
@@ -94,7 +108,7 @@ impl StoredKey {
 
     /// What the phone's key service says the wrapping key may be used for.
     #[cfg(target_os = "android")]
-    pub fn authorizations(&self, service: &crate::keymint::KeyMint) -> Result<Vec<(i32, i64)>> {
+    pub fn authorizations(&self, service: &crate::Service<'_>) -> Result<Vec<(i32, i64)>> {
         let blob = self.key_blob.as_ref().context("this key is wrapped by a secret, not by the key service")?;
         service.authorizations(blob, &self.app_id(&[]))
     }
@@ -113,7 +127,29 @@ impl StoredKey {
                     .context("this key is wrapped by a secret, and none was given")?;
                 service.gcm_decrypt(blob, &self.app_id(&[]), nonce, body)
             }
+            // A key the phone's own key service holds is not opened by a
+            // secret alone, however short the way to it looks.
+            Unwrap::Secret(_) if self.key_blob.is_some() => {
+                bail!("the key service holds this key, and a secret alone does not open it")
+            }
             Unwrap::Secret(secret) => decrypt_with_secret(&self.app_id(secret), nonce, body),
+        }
+    }
+
+    /// The key itself, where a secret and the phone's key service may both
+    /// guard it: Android 10 and later wrap every key with the key service,
+    /// bound to the directory's own hash and to the secret the credential
+    /// leads to, and a phone of 9 and older wrapped it in software instead
+    /// and kept no blob for the key service. Which of the two it was is
+    /// what the directory holds, not what this expects it to.
+    pub fn unwrap_with<K: Decryptor>(&self, service: &K, secret: &[u8]) -> Result<Vec<u8>> {
+        if self.encrypted.len() < NONCE_BYTES + TAG_BYTES {
+            bail!("the wrapped key is {} bytes, too few to hold anything", self.encrypted.len());
+        }
+        let (nonce, body) = self.encrypted.split_at(NONCE_BYTES);
+        match &self.key_blob {
+            Some(blob) => service.gcm_decrypt(blob, &self.app_id(secret), nonce, body),
+            None => decrypt_with_secret(&self.app_id(secret), nonce, body),
         }
     }
 }
@@ -215,6 +251,36 @@ mod tests {
         assert!(said.contains("wrapped by a secret"), "{said}");
     }
 
+    /// A key service that says it was asked, and nothing else.
+    struct Asked;
+
+    impl Decryptor for Asked {
+        fn gcm_decrypt(&self, _: &[u8], _: &[u8], _: &[u8], _: &[u8]) -> Result<Vec<u8>> {
+            bail!("the key service was asked")
+        }
+    }
+
+    /// A directory that keeps a blob for the key service is one the key
+    /// service holds the key of, whatever secret is given with it.
+    #[test]
+    fn a_key_with_a_blob_is_never_opened_in_software() {
+        let mut s = stored(b"dir", vec![0; NONCE_BYTES + TAG_BYTES + 32]);
+        s.key_blob = Some(vec![9; 416]);
+        assert!(format!("{:#}", s.unwrap(Unwrap::<NoService>::Secret(b"s")).unwrap_err()).contains("the key service holds this key"));
+        assert!(format!("{:#}", s.unwrap_with(&Asked, b"s").unwrap_err()).contains("the key service was asked"));
+    }
+
+    /// A directory that keeps none is one the secret alone opens, which is
+    /// what the phones before 10 wrote.
+    #[test]
+    fn a_key_with_no_blob_is_opened_in_software_by_the_secret() {
+        let key = [0x44u8; 32];
+        let mut pre_key = hash_with_prefix(SECDISCARDABLE_PREFIX, b"dir");
+        pre_key.extend_from_slice(b"s");
+        let s = stored(b"dir", wrap(&pre_key, &[5; NONCE_BYTES], &key));
+        assert_eq!(s.unwrap_with(&Asked, b"s").unwrap(), key.to_vec());
+    }
+
     #[test]
     fn a_wrapped_key_too_short_to_hold_anything_is_refused() {
         let s = stored(b"x", vec![0; 20]);
@@ -231,6 +297,19 @@ mod tests {
         fs::remove_file(dir.join(FN_STRETCHING)).unwrap();
         fs::write(dir.join(FN_VERSION), "2").unwrap();
         assert!(refusal(&dir).contains("layout 2"), "{}", refusal(&dir));
+    }
+
+    /// Android 10 and later write the file for every key, and the ones it
+    /// writes say nothing was stretched: those read as the keys without one.
+    #[test]
+    fn a_key_stretched_in_no_way_is_read_as_one_that_was_not() {
+        let dir = tempdir("nopassword");
+        let key = [0x33u8; 32];
+        fs::write(dir.join(FN_VERSION), "1").unwrap();
+        fs::write(dir.join(FN_STRETCHING), "nopassword").unwrap();
+        fs::write(dir.join(FN_ENCRYPTED_KEY), wrap(b"nobody", &[4; NONCE_BYTES], &key)).unwrap();
+        let s = StoredKey::load(&dir).unwrap();
+        assert_eq!(s.unwrap(Unwrap::<NoService>::Secret(b"nobody")).unwrap(), key.to_vec());
     }
 
     #[test]

@@ -20,6 +20,38 @@ const DEVICE: &str = "/dev/binder";
 /// and the node inside it.
 const HARDWARE: [&str; 2] = ["/dev/hwbinder", "/dev/binderfs/hwbinder"];
 
+/// Make the driver's own filesystem where the phone's init did not, as a
+/// recovery's does not: the nodes every program reaches its neighbours
+/// through are made on it, under the names the phone's own init gives them.
+///
+/// The filesystem is mounted once; a phone whose init already mounted it, or
+/// one whose kernel carries the nodes themselves, is left as it is.
+pub fn ensure() -> Result<()> {
+    const AT: &str = "/dev/binderfs";
+    const CONTROL: &str = "/dev/binderfs/binder-control";
+    if Path::new(DEVICE).exists() && Path::new(CONTROL).exists() {
+        return Ok(());
+    }
+    if !Path::new(CONTROL).exists() {
+        std::fs::create_dir_all(AT).with_context(|| format!("make {AT}"))?;
+        crate::mount_binderfs(AT)?;
+    }
+    for name in ["binder", "hwbinder", "vndbinder"] {
+        let at = Path::new(AT).join(name);
+        if at.exists() {
+            continue;
+        }
+        crate::make_binder_node(CONTROL, name).with_context(|| format!("make {}", at.display()))?;
+    }
+    for (name, at) in [("binder", DEVICE), ("hwbinder", "/dev/hwbinder")] {
+        let node = Path::new(AT).join(name);
+        if !Path::new(at).exists() && node.exists() {
+            std::os::unix::fs::symlink(&node, at).with_context(|| format!("point {at} at {}", node.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// The layout this crate speaks. The driver refuses a program that knows a
 /// different one.
 const PROTOCOL: i32 = 8;
@@ -289,9 +321,9 @@ impl Binder {
                     return Ok(Some(Reply { binder: self, buffer: td.buffer, data }));
                 }
                 BR_DEAD_REPLY | BR_FAILED_REPLY | BR_FROZEN_REPLY if !calling => {}
-                BR_DEAD_REPLY => bail!("the other side is gone"),
-                BR_FAILED_REPLY => bail!("the driver refused the call"),
-                BR_FROZEN_REPLY => bail!("the other side is frozen"),
+                BR_DEAD_REPLY => return Err(Unreached::Gone.into()),
+                BR_FAILED_REPLY => return Err(Unreached::Absent.into()),
+                BR_FROZEN_REPLY => return Err(Unreached::Frozen.into()),
                 BR_ERROR => {
                     let code = i32::from_ne_bytes(part(&mut said, 4)?.try_into().expect("four bytes"));
                     bail!("the driver reported error {code}");
@@ -403,4 +435,37 @@ impl Drop for Reply<'_> {
     fn drop(&mut self) {
         let _ = self.binder.free(self.buffer);
     }
+}
+
+/// Why a call reached nothing: nothing holds the object it named, the
+/// program that did has gone, or the one that did is frozen. A recovery
+/// talks to the service directory through this the same as to any other
+/// object, and a recovery may run with no directory at all, so what this
+/// says has to be told apart from a call that was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreached {
+    /// The program that held the object has gone.
+    Gone,
+    /// Nothing held the object, or the driver holds no object there.
+    Absent,
+    /// The program that held the object is frozen.
+    Frozen,
+}
+
+impl std::fmt::Display for Unreached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unreached::Gone => f.write_str("the other side is gone"),
+            Unreached::Absent => f.write_str("the driver refused the call"),
+            Unreached::Frozen => f.write_str("the other side is frozen"),
+        }
+    }
+}
+
+impl std::error::Error for Unreached {}
+
+/// Whether `e` is a call that reached nothing rather than one that was
+/// answered or turned down.
+pub fn unreached(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| cause.downcast_ref::<Unreached>().is_some())
 }

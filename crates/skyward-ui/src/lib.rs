@@ -2,6 +2,9 @@ pub mod app;
 pub mod canvas;
 pub mod charge;
 pub mod color;
+/// The panel of the recovery, through KMS or through a plain framebuffer.
+#[cfg(target_os = "android")]
+pub mod display;
 pub mod editor;
 pub mod files;
 pub mod fling;

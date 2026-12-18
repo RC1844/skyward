@@ -1,4 +1,4 @@
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -65,6 +65,12 @@ pub struct DeviceConfig {
     /// libraries it needs.
     #[serde(default)]
     pub logd: Option<Logd>,
+    /// Where the recovery keeps what it must remember between starts, on a
+    /// phone whose metadata partition can hold nothing: the folder is made
+    /// on a partition the phone itself keeps, as its own recovery keeps its
+    /// settings on `/persist`.
+    #[serde(default)]
+    pub settings: Option<SettingsFolder>,
     /// Libraries of the phone's own partitions that the recovery's own
     /// library folder lacks, put there before the programs that use the
     /// phone's keys start.
@@ -82,11 +88,6 @@ pub struct DeviceConfig {
     /// The phone's WLAN, on phones whose driver the recovery brings up.
     #[serde(default)]
     pub wlan: Option<Wlan>,
-    /// Where the recovery keeps what it must remember between starts, on a
-    /// phone whose metadata partition can hold nothing. Additive: phones
-    /// whose metadata partition works keep the default and need no table.
-    #[serde(default)]
-    pub settings: Option<SettingsFolder>,
     /// Where the phone maker answers which system is the newest, on phones
     /// whose server the recovery knows.
     #[serde(default)]
@@ -116,6 +117,14 @@ pub struct Stock {
 pub struct Wlan {
     /// The driver's kernel modules; what they depend on loads first.
     pub modules: Vec<String>,
+    /// Programs run to bring the chip up before its netdev appears, in
+    /// order, the way the phone's own init scripts run them. A step that is
+    /// `oneshot` runs to its end before the next one starts; one that is not
+    /// is left running in the background, as a daemon. MediaTek chips need
+    /// this to download firmware and load NVRAM before the WLAN driver will
+    /// make its interface.
+    #[serde(default)]
+    pub setup: Vec<Setup>,
     /// What is written once they are in, each value to its file, such as
     /// what tells a platform driver it may start the chip.
     #[serde(default)]
@@ -128,6 +137,13 @@ pub struct Wlan {
     pub interface: String,
     /// The phone's own wpa_supplicant.
     pub supplicant: String,
+    /// The global control socket the supplicant listens on in the abstract
+    /// namespace, as Android's wpa_supplicant does with `-g@android:wpa_wlan0`.
+    /// Where this is set the supplicant is started in that mode instead of
+    /// with a control-socket file in its configuration, and the pages
+    /// connect to this abstract name rather than to a socket file.
+    #[serde(default)]
+    pub abstract_control: Option<String>,
     /// Directories for its LD_LIBRARY_PATH, searched in order and before
     /// the libraries of the vendor interface the phone was built against.
     #[serde(default)]
@@ -139,30 +155,22 @@ pub struct Wlan {
     /// The page the stock system asks over plain HTTP to tell whether a
     /// network reaches the internet, which answers 204 with nothing.
     pub probe: String,
-    /// Programs run to bring the chip up before its netdev appears, the way
-    /// the phone's own init runs them. MediaTek chips need this to download
-    /// firmware and load NVRAM before the driver makes its interface.
-    #[serde(default)]
-    pub setup: Vec<Setup>,
-    /// The global control socket the supplicant listens on in the abstract
-    /// namespace (`-g@android:wpa_wlan0` on Android). Where set, the
-    /// supplicant starts in that mode instead of with a socket file.
-    #[serde(default)]
-    pub abstract_control: Option<String>,
 }
 
-/// A program run to bring a wireless chip up before its driver makes the
-/// network interface, as init runs it.
+/// A program run to bring a phone's wireless chip up before its driver makes
+/// the network interface, as init runs it: a path, its arguments, and whether
+/// it runs once to its end or stays running as a daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Setup {
     pub path: String,
     #[serde(default)]
     pub args: Vec<String>,
-    /// Run to its end and wait before the next step.
+    /// Run to its end and wait for it before the next step.
     #[serde(default)]
     pub oneshot: bool,
-    /// A property whose non-empty value says the step is done; the loader
-    /// waits on this rather than only the exit. Given as `vendor.x.y`.
+    /// An environment property name whose value, once non-empty, says the
+    /// step has done its work: the step is `oneshot` and the loader waits on
+    /// this rather than only its exit. Give the name as `vendor.x.y`.
     #[serde(default)]
     pub ready_property: Option<String>,
 }
@@ -263,8 +271,9 @@ pub struct Haptics {
     #[serde(default)]
     pub click: Option<i16>,
     /// The file the driver says the motor's resonant frequency in, in
-    /// tenths of a hertz whatever its label. Optional: a motor the leds
-    /// class exposes is driven through `sysfs` instead.
+    /// tenths of a hertz whatever its label. Absent on the phones whose
+    /// motor has no force-feedback device and plays the brightness written
+    /// to its vibrator's sysfs instead.
     #[serde(default)]
     pub resonance: Option<String>,
     pub strength: Strength,
@@ -274,10 +283,10 @@ pub struct Haptics {
     /// magnitude between none and the full one it is given.
     #[serde(default)]
     pub scale_samples: bool,
-    /// The leds-class vibrator directory, on phones whose motor has no
-    /// force-feedback device: its brightness and `activate` make a pulse
-    /// without a waveform or a resonant frequency. Additive; phones with
-    /// `resonance` do not name it.
+    /// The vibrator's sysfs directory, whose brightness the strength is
+    /// written to and whose `activate` starts it: the motor on the phones
+    /// whose driver has no force-feedback device, where the pulse the
+    /// driver makes of the brightness is the click.
     #[serde(default)]
     pub sysfs: Option<String>,
 }
@@ -328,15 +337,6 @@ pub struct Names {
     pub hans: String,
     pub hant: String,
     pub en: String,
-}
-
-/// Where the recovery keeps what it must remember between starts, on a
-/// phone whose metadata partition can hold nothing: a folder on a partition
-/// the phone itself keeps.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct SettingsFolder {
-    /// The folder, at the top of the phone's own filesystem.
-    pub path: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -621,16 +621,16 @@ impl DeviceConfig {
             let plain = path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
             ensure!(plain && !folder.is_empty(), "[backup] data_skipped: {folder} is not a path from the top of {DATA}");
         }
+        if let Some(settings) = &cfg.settings {
+            let path = Path::new(&settings.path);
+            ensure!(from_the_top(path) && path.file_name().is_some(), "[settings] path: {} is not an absolute folder", settings.path);
+        }
         if let Some(haptics) = &cfg.haptics {
-            if let Some(file) = &haptics.resonance {
-                ensure!(from_the_top(Path::new(file)), "[haptics] resonance: {file} is not an absolute path");
+            match (&haptics.resonance, &haptics.sysfs) {
+                (None, None) => bail!("[haptics] names neither the motor's resonant frequency file nor the vibrator's sysfs directory"),
+                (Some(file), _) => ensure!(from_the_top(Path::new(file)), "[haptics] resonance: {file} is not an absolute path"),
+                (None, Some(dir)) => ensure!(from_the_top(Path::new(dir)), "[haptics] sysfs: {dir} is not an absolute path"),
             }
-            // A motor is played either from its resonant frequency or
-            // through the leds sysfs directory; one of the two must name it.
-            ensure!(
-                haptics.resonance.is_some() || haptics.sysfs.is_some(),
-                "[haptics] names neither resonance nor sysfs, so there is no motor to play"
-            );
             if let Some(dir) = &haptics.sysfs {
                 ensure!(from_the_top(Path::new(dir)), "[haptics] sysfs: {dir} is not an absolute path");
             }
@@ -682,6 +682,9 @@ impl DeviceConfig {
         }
         if let Some(wlan) = &cfg.wlan {
             ensure!(wlan.probe.starts_with("http://"), "[wlan] probe: {} is not a plain HTTP address", wlan.probe);
+            for step in &wlan.setup {
+                ensure!(from_the_top(Path::new(&step.path)), "[wlan] setup: {} is not an absolute path", step.path);
+            }
             for file in &wlan.firmware {
                 let name = Path::new(&file.name);
                 let plain = name.components().all(|c| matches!(c, std::path::Component::Normal(_)));
@@ -758,15 +761,26 @@ mod tests {
     #[test]
     fn a_click_is_kept_or_made_and_its_strengths_rise() {
         let with = |body: &str| DeviceConfig::parse(&format!("[device]\ncodename = \"x\"\n[haptics]\n{body}\n"));
-        let (strength, resonance) = ("strength = { lightest = 0.25, strongest = 1.0 }", "resonance = \"/sys/class/qcom-haptics/lra_frequency_hz\"");
+        let (strength, resonance) =
+            ("strength = { lightest = 0.25, strongest = 1.0 }", "resonance = \"/sys/class/qcom-haptics/lra_frequency_hz\"");
         assert!(with(&format!("{resonance}\n{strength}")).is_ok(), "a click made");
         assert!(with(&format!("click = 0\n{resonance}\n{strength}")).is_ok(), "a click kept");
         assert!(with(&format!("click = 0\n{strength}")).is_err(), "no motor's resonance to make the ticks at");
         assert!(with(&format!("resonance = \"sys/f\"\n{strength}")).is_err(), "a file named from nowhere");
         assert!(with(resonance).is_err(), "a click without its strengths");
+        // A motor with no force-feedback device plays the brightness of its
+        // vibrator's sysfs directory instead.
+        let led = "sysfs = \"/sys/class/leds/vibrator\"";
+        assert!(with(&format!("{led}\n{strength}")).is_ok(), "a pulsing motor");
+        assert!(with(&format!("{resonance}\n{led}\n{strength}")).is_ok(), "a driver that says both");
+        assert!(with(&format!("sysfs = \"sys/class/leds/vibrator\"\n{strength}")).is_err(), "a directory named from nowhere");
+        assert!(with(strength).is_err(), "a motor that is neither");
         for (lightest, strongest) in [(0.0, 0.5), (0.5, 0.5), (0.5, 0.25), (0.25, 1.5)] {
-            let s = format!("{resonance}\nstrength = {{ lightest = {lightest:?}, strongest = {strongest:?} }}");
-            assert!(with(&s).is_err(), "{lightest} to {strongest} is refused");
+            let strength = format!("strength = {{ lightest = {lightest:?}, strongest = {strongest:?} }}");
+            for motor in [led, resonance] {
+                let s = format!("{motor}\n{strength}");
+                assert!(with(&s).is_err(), "{lightest} to {strongest} is refused");
+            }
         }
     }
 
@@ -1102,4 +1116,13 @@ mod tests {
         let nezha = DeviceConfig::parse(include_str!("../../../devices/nezha.toml")).unwrap();
         assert!(nezha.services[0].uses(Path::new("/vendor")), "its shell and its libraries are the vendor partition's");
     }
+}
+
+/// Where the recovery keeps its settings: a folder on a partition the phone
+/// itself mounts and keeps, as `/persist` is on the phones whose metadata
+/// partition holds no filesystem.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SettingsFolder {
+    /// The folder, at the top of the phone's own filesystem.
+    pub path: String,
 }

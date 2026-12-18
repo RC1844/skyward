@@ -3,13 +3,19 @@
 
 use super::*;
 
-/// Where the USB drive plugged in is shown.
+/// Where a USB drive plugged into the port is shown.
 pub const USB_DRIVE: &str = "/mnt/usb";
 
-/// What a USB drive plugged in that cannot be read is said to be, and what
-/// is asked for while none is plugged in.
+/// Where the card in the phone's own slot is shown.
+pub const CARD: &str = "/mnt/card";
+
+/// What a drive that is there and cannot be read is said to be, and what is
+/// asked for while none is there. The card in the phone's slot is told of
+/// the same way as a drive plugged into the port.
 pub const USB_DRIVE_UNREADABLE: Text = texts::usb_drive::UNREADABLE;
 pub const USB_DRIVE_WANTED: Text = texts::usb_drive::WANTED;
+pub const CARD_UNREADABLE: Text = texts::card::UNREADABLE;
+pub const CARD_WANTED: Text = texts::card::WANTED;
 
 /// Where a file to install is chosen from, and where backups go and are
 /// found.
@@ -20,11 +26,23 @@ pub enum Place {
     /// A USB drive plugged into the port, which the runtime shows read
     /// only.
     UsbDrive,
+    /// The card in the phone's own slot, which the runtime shows read only
+    /// as well.
+    Card,
 }
 
-/// The USB drive plugged in, as the runtime found it.
+impl Place {
+    /// Whether the place is one the runtime mounts and shows, rather than
+    /// the owner's own storage.
+    pub fn removable(self) -> bool {
+        !matches!(self, Place::Storage)
+    }
+}
+
+/// A removable drive the runtime shows, as it found it: a USB drive plugged
+/// into the port, or the card in the phone's own slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UsbDrive {
+pub enum Removable {
     /// Shown, for a file on it to be chosen.
     Shown,
     /// Nothing on it could be read: why.
@@ -429,18 +447,39 @@ impl App {
     }
 
     /// The runtime found the USB drive plugged in, shown or not, or found
-    /// none. Another drive, or none, starts its folders over from the top,
-    /// and one shown while its page is up is read at once. The backups
-    /// listed are looked for again, and a backup on a drive gone leaves its
-    /// page.
-    pub fn set_usb_drive(&mut self, drive: Option<UsbDrive>) -> Vec<Effect> {
-        if drive == self.state.usb_drive {
+    /// none.
+    pub fn set_usb_drive(&mut self, drive: Option<Removable>) -> Vec<Effect> {
+        self.set_removable(Place::UsbDrive, drive)
+    }
+
+    /// The runtime found the card in the phone's own slot, shown or not, or
+    /// found none.
+    pub fn set_card(&mut self, card: Option<Removable>) -> Vec<Effect> {
+        self.set_removable(Place::Card, card)
+    }
+
+    /// The runtime found a place's drive, shown or not, or found none.
+    /// Another drive, or none, starts its folders over from the top, and one
+    /// shown while its page is up is read at once. The backups listed are
+    /// looked for again, and a backup on a drive gone leaves its page.
+    fn set_removable(&mut self, place: Place, found: Option<Removable>) -> Vec<Effect> {
+        let slot = match place {
+            Place::UsbDrive => &mut self.state.usb_drive,
+            Place::Card => &mut self.state.card,
+            Place::Storage => return Vec::new(),
+        };
+        if *slot == found {
             return Vec::new();
         }
-        self.state.usb_drive = drive;
-        self.state.drive = Folder::new("");
+        *slot = found;
+        let folder = match place {
+            Place::UsbDrive => &mut self.state.drive,
+            Place::Card => &mut self.state.card_folder,
+            Place::Storage => return Vec::new(),
+        };
+        *folder = Folder::new("");
         self.refresh();
-        let gone = !self.state.place_open(Place::UsbDrive) && self.state.restore.as_ref().is_some_and(|(e, _)| e.place == Place::UsbDrive);
+        let gone = !self.state.place_open(place) && self.state.restore.as_ref().is_some_and(|(e, _)| e.place == place);
         match self.screen() {
             Screen::RestoreBackup | Screen::BackupName if gone => {
                 self.state.restore = None;
@@ -457,7 +496,7 @@ impl App {
             Screen::Restore => return vec![self.find_backups()],
             _ => {}
         }
-        let page = Screen::Choose(Place::UsbDrive);
+        let page = Screen::Choose(place);
         if self.screen() != page {
             return Vec::new();
         }
@@ -600,7 +639,7 @@ mod tests {
         assert!(tap(&mut app, &f, &i, Action::Open(page)).is_empty(), "with no drive, nothing to read");
         assert_eq!(app.screen(), page);
         assert!(app.frame(&f, &i).rows.is_none(), "the page waits for one");
-        assert_eq!(app.set_usb_drive(Some(UsbDrive::Shown)), vec![Effect::ReadPlace(Place::UsbDrive, String::new())], "read once shown");
+        assert_eq!(app.set_usb_drive(Some(Removable::Shown)), vec![Effect::ReadPlace(Place::UsbDrive, String::new())], "read once shown");
         app.set_place(Place::UsbDrive, String::new(), Ok(vec![entry("ROMs", folder(2))]), LISTED);
         assert_eq!(tap(&mut app, &f, &i, Action::ChooseEntry(0)), vec![Effect::ReadPlace(Place::UsbDrive, "ROMs".into())]);
         app.set_place(Place::UsbDrive, "ROMs".into(), Ok(vec![entry("boot.img", FileKind::File)]), LISTED);
@@ -614,7 +653,7 @@ mod tests {
         assert!(app.frame(&f, &i).rows.is_none(), "the page waits for another");
         assert!(app.key(Key::Back, 1000).is_empty());
         assert_eq!(app.screen(), Screen::Install);
-        let unreadable = Some(UsbDrive::Unreadable("sdg holds no filesystem the kernel reads".into()));
+        let unreadable = Some(Removable::Unreadable("sdg holds no filesystem the kernel reads".into()));
         assert!(app.set_usb_drive(unreadable).is_empty(), "another page reads nothing");
         assert!(tap_at(&mut app, &f, &i, Action::Open(page), 1000).is_empty(), "nothing on the drive can be read");
     }

@@ -7,6 +7,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 mod avb;
+#[cfg(unix)]
 mod described;
 
 use skyward_bootimg::{BootImage, Ramdisk};
@@ -48,6 +49,13 @@ enum Cmd {
         /// phone or a full update package holds it, ending in its AVB footer.
         #[arg(long)]
         stock: PathBuf,
+        /// A boot image whose kernel is to be used instead of the stock
+        /// recovery's. A phone whose kernel was updated but whose recovery
+        /// image was not may keep loadable modules built for the newer
+        /// kernel; using that kernel here lets those modules load. The
+        /// ramdisk, partition size and footer still come from `stock`.
+        #[arg(long)]
+        kernel: Option<PathBuf>,
         /// Skyward built for the device (aarch64-linux-android).
         #[arg(long)]
         binary: PathBuf,
@@ -92,6 +100,7 @@ enum Cmd {
     /// under `out` as the partition and then the path in it. Only the
     /// parts of the package that hold these files are downloaded, each
     /// checked against the package's own sum of it.
+    #[cfg(unix)]
     Described {
         /// The device configuration, devices/<codename>.toml.
         #[arg(long)]
@@ -125,9 +134,15 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
+        Cmd::Recovery { stock, kernel, binary, system_init, config, font, mono, mono_license, out } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
+            if let Some(kernel) = &kernel {
+                img.kernel = BootImage::read(kernel)
+                    .with_context(|| format!("read the kernel in {}", kernel.display()))?
+                    .kernel;
+                println!("using the kernel of {} ({} bytes)", kernel.display(), img.kernel.len());
+            }
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
@@ -179,13 +194,21 @@ fn main() -> Result<()> {
             write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index)?)
         }
         Cmd::Stock { config, out } => {
-            let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
+            // A phone whose maker ships no package with a recovery partition
+            // in it names no stock build: its recovery is handed to the packer
+            // as the file the phone or its firmware holds, and a build of it
+            // is made where that file is. The lines a build reads say so.
+            let Some(stock) = skyward_config::DeviceConfig::load(&config)?.stock else {
+                println!("stock=none");
+                return Ok(());
+            };
             println!("version={}\npackage={}\nrecovery={}", stock.version, stock.package, stock.recovery);
             match out {
                 Some(out) => take_stock_recovery(&stock, &out),
                 None => Ok(()),
             }
         }
+        #[cfg(unix)]
         Cmd::Described { config, partitions, out } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
             let partitions = if partitions.is_empty() { skyward_programs::phone::PARTITIONS.map(str::to_string).to_vec() } else { partitions };
@@ -288,18 +311,22 @@ fn write(out: &Path, img: &BootImage, bytes: &[u8]) -> Result<()> {
 
 fn list(image: &Path) -> Result<()> {
     let img = BootImage::read(image)?;
-    let h = &img.header;
     println!(
-        "header v{}  kernel {} bytes  ramdisk {} bytes  {:?}",
-        h.header_version(),
+        "header v{}  page {}  kernel {} bytes  ramdisk {} bytes  {:?}",
+        img.header_version(),
+        img.page_size(),
         img.kernel.len(),
         img.ramdisk.len(),
-        h.osversionpatch
+        img.header.osversionpatch()
     );
+    if !img.recovery_dtbo.is_empty() || !img.dtb.is_empty() || !img.second.is_empty() {
+        println!("second stage {} bytes, recovery dtbo {} bytes, device tree {} bytes", img.second.len(), img.recovery_dtbo.len(), img.dtb.len());
+    }
     if img.ramdisk.is_empty() {
         return Ok(());
     }
     let rd = Ramdisk::decode(&img.ramdisk)?;
+    println!("ramdisk packed {:?}", rd.compression);
     for e in &rd.entries {
         println!("{:06o} {:>5}:{:<5} {:>10}  {}", e.mode, e.uid, e.gid, e.data.len(), e.name);
     }
