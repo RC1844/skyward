@@ -496,6 +496,20 @@ persist 上的设置、keymaster 解密链。`mtp.rc` 合成为内核 `mtp.gs0` 
   ENOENT。修法：`start_logd` 先 `ctl.stop logd` 等其脱离 running/
   restarting 再建 socket 起自己的 logd；`log_sources` 门控改认
   `/dev/socket/logdr` 存在；真机复验 logcat 读出 274 行、导出测试通过
+- **电池容量/循环次数读取（4ae09e0）**：用户反馈"设置里电池容量与循环次数
+  读不出来"。真机 sysfs 实为 `charge_full_design=4500000`（4500mAh，能读到）、
+  `charge_full=0`、`cycle_count=0`，而电量 97%——0µAh 满充容量不是一块在
+  放电的电池的真值。这两个值是 Android 系统学到的满充容量与循环数，存在
+  `/data`，由 framework 维护，recovery 不加载；MTK FG 驱动在 recovery 下
+  未拿到学习数据就答 0（`/proc/battery` 空、`UI_SOC=65535`、`para` 分区
+  非文件系统，无可靠通用取法）。旧 begonia 分支代码同样如此，非合并回归。
+  修法：`skyward_info::battery()` 把 `charge_full=0` 当作"没学到容量"，
+  连带把同一份学习数据的 `cycle_count` 视为未知——两者要么都有要么都没有；
+  给出真实容量的机型（高通等）行为不变，新电池真实的 0 次循环照常保留。
+  设计容量（设备树给的）一直正常仍显示。真机回归测试（假 power_supply 树，
+  `skyward-info` 11/11）通过；`skyward info` 复验为
+  `design=4500000, full=None, cycles=None`（不再谎报 0%/0 次）。修复已编入
+  `begonia-061.img` 并刷入；刷入后 bus 掉线，镜像内 info 的端到端截图未取到
 - 全 workspace `clippy --all-targets -D warnings`（aarch64-linux-android）通过；
   `cargo test -p skyward-config` 29+1 通过；begonia.toml 解析通过
 
