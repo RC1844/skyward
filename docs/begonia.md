@@ -510,6 +510,25 @@ persist 上的设置、keymaster 解密链。`mtp.rc` 合成为内核 `mtp.gs0` 
   `skyward-info` 11/11）通过；`skyward info` 复验为
   `design=4500000, full=None, cycles=None`（不再谎报 0%/0 次）。修复已编入
   `begonia-061.img` 并刷入；刷入后 bus 掉线，镜像内 info 的端到端截图未取到
+- **深色模式重启后恢复浅色（设置持久化）**：用户反馈"设置深色模式，重启后恢复
+  浅色"。复现：UI 切深色 → 文件 `dark:true`；`reboot recovery` 后文件被写成
+  `dark:false`。根因：0.6.1 在 `recovery()` 一开始就读设置（为了在起 USB 前知道
+  adb 开关），而 begonia 的设置放在 persist 分区（`/mnt/vendor/persist/skyward`），
+  此时 `prepare()`→`bring_up()` 还没挂载 persist，读到空 → `Kept::Nothing` →
+  UI 用默认值（浅色）启动 → keeper 2 秒后把默认值写回已挂载的 persist 文件，
+  覆盖用户保存的深色。旧分支是在 `bring_up` 之后（`ui::run` 内）才读设置，所以
+  旧分支无此问题；杀进程重启（挂载仍在）也不复现，只有整机重启才复现。
+  修法：`main.rs` 新增 `mount_settings_place(cfg)`，仅在 `cfg.settings` 存在时，
+  按 `cfg.partitions.mounted` 顺序提前挂载（fastboot/wipe_ab/unshare 等不改写
+  super 的工作除外）；`Cmd::Ui` 与 `recovery()` 读设置前都调用它。真机验证：
+  新镜像启动日志出现 `persist is mounted on /mnt/vendor/persist for the
+  settings`，重启后 `settings.json` 仍为 `dark:true`、mtime 不变（未被重写），
+  截屏为深色主题。
+  顺带修复同类问题：WLAN 网络配置（`networks.json`）原先固定写 `/metadata`，
+  begonia 没有 metadata 文件系统，日志报 `the networks were not kept: look at
+  the mount on /metadata`。`read_networks/write_networks` 改为接收 `place`，
+  与设置放在同一目录；真机启动后 persist 下生成 `networks.json`（0600），日志
+  `0 networks are kept`，不再报错。
 - 全 workspace `clippy --all-targets -D warnings`（aarch64-linux-android）通过；
   `cargo test -p skyward-config` 29+1 通过；begonia.toml 解析通过
 

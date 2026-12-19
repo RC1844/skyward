@@ -142,17 +142,24 @@ if ($AutoUnlock -and [int]((Dev-Sh "grep -c 'characters entered' /skyward/run/re
         '7' = @(249, 1905); '8' = @(540, 1905); '9' = @(832, 1905)
         '0' = @(540, 2163)
     }
-    # The panel sleeps: one touch wakes it first. Then each digit, then the
-    # confirm word, centred on the last row's right key.
+    # The panel may be asleep: one touch on a blank spot wakes it, and is
+    # not taken for a key. A lit panel is left alone: tapping a keypad key
+    # to "wake" it would type that digit into the code.
     $lines = @('ev=/dev/input/event2',
         'tap() { sendevent $ev 3 47 0; sendevent $ev 3 57 0; sendevent $ev 3 53 $1; sendevent $ev 3 54 $2; sendevent $ev 1 330 1; sendevent $ev 0 0 0; sleep 0.12; sendevent $ev 3 57 4294967295; sendevent $ev 1 330 0; sendevent $ev 0 0 0; }',
-        'tap 540 1300; sleep 1')
+        'if [ "$(cat /sys/class/leds/lcd-backlight/brightness 2>/dev/null)" = "0" ]; then tap 540 500; sleep 1.5; fi')
     foreach ($ch in $Credential.ToCharArray()) {
         $xy = $keys[[string]$ch]
-        if ($xy) { $lines += "tap $($xy[0]) $($xy[1]); sleep 0.3" }
+        if ($xy) { $lines += "tap $($xy[0]) $($xy[1]); sleep 0.5" }
     }
-    $lines += 'sleep 0.5; tap 832 2163; sleep 8'
+    $lines += 'sleep 0.8; tap 832 2163; sleep 2'
     & $script:Adb shell ($lines -join "`n") | Out-Null
+    # The opening runs on a thread of its own; wait for the offer to follow.
+    for ($i = 0; $i -lt 10; $i++) {
+        $last = Dev-Sh "grep -E 'mtp: the computer is offered' /skyward/run/recovery.log | tail -1"
+        if ($last -match '/sdcard' -and $last -match '/mnt/card') { break }
+        Start-Sleep -Seconds 1
+    }
 }
 $uiUnlocked = Dev-Sh "grep -c 'characters entered' /skyward/run/recovery.log"
 if ([int]($uiUnlocked.Trim() | Select-Object -First 1) -gt 0) {
@@ -197,12 +204,15 @@ if (-not $SkipWlan) {
         $nets = ""
         for ($try = 1; $try -le 3; $try++) {
             if ($try -gt 1) {
-                Dev-Sh "pkill -f '^/system/bin/wpa_supplicant' 2>/dev/null; sleep 8" | Out-Null
+                Dev-Sh "pkill -f '^/system/bin/wpa_supplicant' 2>/dev/null; sleep 10" | Out-Null
             }
             $wlan = Dev-Sh "cd /tmp && timeout $($WlanSeconds + 25) ./skyward.test wlan --seconds $WlanSeconds --scan 2>&1 | tail -20"
             $powerLine = ($wlan -split '\n' | Where-Object { $_ -match 'power:' } | Select-Object -Last 1)
             $nets = ([regex]::Match($wlan, 'networks: (\d+)')).Groups[1].Value
-            if ($wlan -match "power: On") { break }
+            # The power can come up while the scan still answers FAIL, or the
+            # scan may finish before any network shows: only a pass with both
+            # counts as one, and anything less is tried again.
+            if ($wlan -match "power: On" -and $nets -ne "" -and [int]$nets -gt 0) { break }
         }
         Check "Wi-Fi comes up (power: On)" ($wlan -match "power: On") ($powerLine ?? "").Trim()
         Check "Wi-Fi scan finds networks" ($nets -ne "" -and [int]$nets -gt 0) ("networks=" + $nets)

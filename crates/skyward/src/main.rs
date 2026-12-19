@@ -608,6 +608,7 @@ fn main() -> Result<()> {
                 Ok(steps) => programs.extend(keys::programs(&steps)),
                 Err(e) => eprintln!("the programs of the phone's keys are not known: {e:#}"),
             }
+            mount_settings_place(&cfg)?;
             let kept = settings::read(ui::settings_place(&cfg))?;
             skyward_sys::usb::set_adb(kept.adb());
             ui::run(&cfg, &programs, &font, &mono, kept, bcb::Request::default(), start, dump.as_deref())
@@ -1061,6 +1062,34 @@ fn adopt_installed_version(props: &std::collections::HashMap<String, String>) ->
     Ok(())
 }
 
+/// Mount the partitions the configuration lists before the settings are
+/// read, on a phone that keeps them on a partition of its own. The settings
+/// are read first, so that adb's switch is known before the port comes up,
+/// and the partitions are brought up later: until then the configured
+/// folder holds no file to read, the pages would start from the defaults,
+/// and the keeper would write those over what was kept. On the phones that
+/// keep their settings on /metadata there is nothing to do here, as that is
+/// mounted on demand. Only the partitions the configuration names are
+/// mounted, and only when it names a settings folder at all.
+#[cfg(target_os = "android")]
+fn mount_settings_place(cfg: &DeviceConfig) -> Result<()> {
+    if cfg.settings.is_none() {
+        return Ok(());
+    }
+    // fastbootd rewrites super, which it cannot do while the slot's
+    // partitions are mounted: there the settings are left unread, and the
+    // pages write nothing during that work, so what was kept is not lost.
+    let work = bcb::read(&bcb::misc()).ok().map(|message| message.request().work);
+    if matches!(work, Some(bcb::Work::Fastboot | bcb::Work::WipeAb { .. } | bcb::Work::UnshareBlocks)) {
+        return Ok(());
+    }
+    for name in &cfg.partitions.mounted {
+        let at = skyward_block::fstab::mount(name)?;
+        skyward_sys::kmsg(&format!("{name} is mounted on {} for the settings", at.display()))?;
+    }
+    Ok(())
+}
+
 /// The recovery service. Its own folder is made and its log kept there from
 /// the start. The settings kept are read next, for whether adb is on, and
 /// where it is adb comes up before anything else, so a failure later on
@@ -1084,7 +1113,10 @@ fn recovery() -> Result<()> {
         // or none that can be read, a computer can still look into the
         // phone. Turned off, adbd is never started, as init starts it only
         // for a port that offers adb. A phone that keeps its settings off
-        // /metadata keeps them where its configuration says.
+        // /metadata keeps them where its configuration says, and what that
+        // lives on is mounted first: it is not up yet this early in the start.
+        #[cfg(target_os = "android")]
+        mount_settings_place(&cfg)?;
         #[cfg(target_os = "android")]
         let kept = settings::read(ui::settings_place(&cfg))?;
         #[cfg(target_os = "android")]

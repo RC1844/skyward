@@ -1739,7 +1739,7 @@ impl<'a> Pages<'a> {
         let keeper = Keeper::new(&kept);
         // So are the WLAN networks joined then, which the WLAN joins again
         // by itself once it is on.
-        let kept_networks = settings::read_networks()?;
+        let kept_networks = settings::read_networks(settings_place(cfg))?;
         app.set_saved(kept_networks.held().cloned().unwrap_or_default());
         let networks = Keeper::new(&kept_networks);
         skyward_sys::kmsg(&format!(
@@ -2535,7 +2535,7 @@ impl Pages<'_> {
     /// in step with.
     fn metadata_remade(&mut self) -> Result<()> {
         self.keeper.remade();
-        let kept = settings::read_networks()?;
+        let kept = settings::read_networks(settings_place(self.cfg))?;
         if kept == Kept::Nothing {
             skyward_sys::kmsg("the file of networks is gone, and the networks kept with it")?;
             self.app.set_saved(SavedNetworks::default());
@@ -2794,7 +2794,7 @@ impl Pages<'_> {
             }
         }
         if let Some(due) = self.networks.due(self.app.state.saved.clone(), now) {
-            match settings::write_networks(&due) {
+            match settings::write_networks(settings_place(self.cfg), &due) {
                 Ok(()) => {
                     skyward_sys::kmsg(&format!("{} networks are kept", due.all().len()))?;
                     self.networks.written(due);
