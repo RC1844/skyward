@@ -623,14 +623,27 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
         "Unknown" => Charge::Unknown,
         other => bail!("{}: status {other:?}", dir.display()),
     };
+    // What a battery holds when fully charged, and how many times it has been
+    // charged, are what the installed system learns of the cell and keeps
+    // under /data, which a recovery does not load. A MediaTek gauge with
+    // nothing learnt yet answers 0 for the full-charge capacity: 0 µAh is no
+    // reading of a cell that plainly holds some, so it says the value is not
+    // there, and the cycle count learnt beside it is not there either. A phone
+    // whose gauge does give a capacity, as the Qualcomm ones here do, keeps
+    // both as read, a new cell's true 0 cycles among them.
+    let full = parse_opt::<u64>(dir.join("charge_full"), "charge_full")?.filter(|&n| n > 0);
+    let cycles = match full {
+        Some(_) => parse_opt::<u32>(dir.join("cycle_count"), "cycle_count")?,
+        None => None,
+    };
     Ok(Some(Battery {
         level: parse(&read(dir.join("capacity"))?, "capacity")?,
         charge,
         temp: parse_opt(dir.join("temp"), "temp")?,
         health: read_opt(dir.join("health"))?,
-        cycles: parse_opt(dir.join("cycle_count"), "cycle_count")?,
+        cycles,
         design: parse_opt(dir.join("charge_full_design"), "charge_full_design")?,
-        full: parse_opt(dir.join("charge_full"), "charge_full")?,
+        full,
         voltage: parse_opt(dir.join("voltage_now"), "voltage_now")?,
         // How quickly the charger charges: 0 normally, then fast, flash,
         // turbo and super, which the stock SystemUI all counts quick.
@@ -790,6 +803,36 @@ mod tests {
         assert!(!battery(&supplies).unwrap().expect("a battery").quick);
         fs::write(qcom.join("quick_charge_type"), "3\n").unwrap();
         assert!(battery(&supplies).unwrap().expect("a battery").quick, "turbo charging is quick");
+    }
+
+    #[test]
+    fn a_gauge_that_has_learnt_nothing_of_its_cell_says_so_rather_than_zero() {
+        // A MediaTek in the recovery: the cell holds some, and its full-charge
+        // capacity and cycle count are what the installed system learns under
+        // /data and a recovery never loads, so the gauge answers 0 for both.
+        let class = tempfile::tempdir().unwrap();
+        let supplies = class.path().join("power_supply");
+        let bat = supplies.join("battery");
+        fs::create_dir_all(&bat).unwrap();
+        for (name, value) in [
+            ("type", "Battery"), ("status", "Charging"), ("capacity", "97"),
+            ("charge_full_design", "4500000"), ("charge_full", "0"), ("cycle_count", "0"),
+        ] {
+            fs::write(bat.join(name), format!("{value}\n")).unwrap();
+        }
+        let b = battery(&supplies).unwrap().expect("a battery");
+        assert_eq!(b.design, Some(4_500_000), "the design capacity the device tree gives is a reading");
+        assert_eq!((b.full, b.cycles), (None, None), "0 µAh of a cell at 97% is none learnt, and no cycles with it");
+        // A cell the system has charged once and learnt: both come back as read.
+        fs::write(bat.join("charge_full"), "4412000\n").unwrap();
+        fs::write(bat.join("cycle_count"), "169\n").unwrap();
+        let b = battery(&supplies).unwrap().expect("a battery");
+        assert_eq!((b.full, b.cycles), (Some(4_412_000), Some(169)), "a learnt capacity and its cycles are kept");
+        // A brand-new Qualcomm cell reports a true capacity and 0 cycles: the
+        // 0 there is a reading, not the MediaTek gauge answering nothing.
+        fs::write(bat.join("cycle_count"), "0\n").unwrap();
+        let b = battery(&supplies).unwrap().expect("a battery");
+        assert_eq!((b.full, b.cycles), (Some(4_412_000), Some(0)), "a new cell of a known capacity has 0 cycles");
     }
 
     #[test]
